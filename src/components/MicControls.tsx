@@ -6,6 +6,7 @@ import type { AssistantState } from '../types/ultron'
 interface MicControlsProps {
   state: AssistantState
   liveTranscript: string
+  retryStatus: string | null
   inlineError: string | null
   wakeStatus: WakeStatus
   hasGeminiKey: boolean
@@ -24,6 +25,7 @@ const STATUS_LABEL: Record<AssistantState, string> = {
 export const MicControls: React.FC<MicControlsProps> = ({
   state,
   liveTranscript,
+  retryStatus,
   inlineError,
   wakeStatus,
   hasGeminiKey,
@@ -33,6 +35,7 @@ export const MicControls: React.FC<MicControlsProps> = ({
 }) => {
   const isBusy = state === 'THINKING' || state === 'SPEAKING'
   const isListening = state === 'LISTENING'
+  const isRetrying = state === 'THINKING' && Boolean(retryStatus)
 
   return (
     <div className="relative z-10 flex w-full max-w-md flex-col items-center px-5 text-center">
@@ -42,12 +45,14 @@ export const MicControls: React.FC<MicControlsProps> = ({
         className={`font-display text-xs sm:text-[13px] font-medium tracking-[0.44em] select-none transition-all duration-300 ${
           state === 'IDLE'
             ? 'text-white/55'
-            : state === 'LISTENING'
-              ? 'text-crimson-core drop-shadow-[0_0_14px_rgba(255,44,72,0.85)]'
-              : 'text-crimson-bright drop-shadow-[0_0_12px_rgba(255,26,53,0.75)]'
+            : isRetrying
+              ? 'animate-pulse text-amber-300 drop-shadow-[0_0_12px_rgba(251,191,36,0.65)]'
+              : state === 'LISTENING'
+                ? 'text-crimson-core drop-shadow-[0_0_14px_rgba(255,44,72,0.85)]'
+                : 'text-crimson-bright drop-shadow-[0_0_12px_rgba(255,26,53,0.75)]'
         }`}
       >
-        {STATUS_LABEL[state]}
+        {isRetrying ? 'RETRYING...' : STATUS_LABEL[state]}
       </p>
 
       {/* Sleek mic toggle button below the status text */}
@@ -77,7 +82,11 @@ export const MicControls: React.FC<MicControlsProps> = ({
 
       {/* Subtle shortcut caption / live caption (non-blocking, single whisper line) */}
       <div className="mt-4 min-h-[22px] w-full">
-        {liveTranscript ? (
+        {isRetrying && retryStatus ? (
+          <p className="mx-auto max-w-sm truncate font-mono text-[10px] tracking-[0.14em] text-amber-200/80 uppercase">
+            {retryStatus}
+          </p>
+        ) : liveTranscript ? (
           <p className="mx-auto max-w-sm truncate font-sans text-xs sm:text-sm text-white/80">
             “{liveTranscript}”
           </p>

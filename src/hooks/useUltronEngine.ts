@@ -32,27 +32,43 @@ function makeId(prefix: string): string {
 
 export type WakeStatus = 'off' | 'armed' | 'paused' | 'unavailable'
 
+const WAKE_RESTART_DELAY_MS = 300
+
 export function useUltronEngine() {
   const [settings, setSettings] = useState<UltronSettings>(() => loadSettings())
   const [messages, setMessages] = useState<ChatMessage[]>(() => loadMessages())
   const [assistantState, setAssistantState] = useState<AssistantState>('IDLE')
   const [liveTranscript, setLiveTranscript] = useState('')
+  const [retryStatus, setRetryStatus] = useState<string | null>(null)
   const [inlineError, setInlineError] = useState<string | null>(null)
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const [timers, setTimers] = useState<ActiveTimer[]>([])
   const [wakeStatus, setWakeStatus] = useState<WakeStatus>('off')
   const [speechSupported] = useState<boolean>(() => isSpeechRecognitionSupported())
 
+  const isMountedRef = useRef(true)
   const stateRef = useRef<AssistantState>('IDLE')
   const settingsRef = useRef<UltronSettings>(settings)
   const messagesRef = useRef<ChatMessage[]>(messages)
   const commandRecRef = useRef<SpeechRecognitionInstance | null>(null)
+  const commandSessionIdRef = useRef(0)
   const wakeRecRef = useRef<SpeechRecognitionInstance | null>(null)
+  const wakeSessionIdRef = useRef(0)
   const wakeRestartTimerRef = useRef<number | null>(null)
+  const wakeHandoffTimerRef = useRef<number | null>(null)
+  const wakePausedForTimerSpeechRef = useRef(false)
   const requestAbortRef = useRef<AbortController | null>(null)
   const turnIdRef = useRef(0)
   const pendingTranscriptRef = useRef('')
   const silenceSubmitTimerRef = useRef<number | null>(null)
+  const launchWakeRef = useRef<() => void>(() => {})
+
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+    }
+  }, [])
 
   useEffect(() => {
     stateRef.current = assistantState
@@ -92,26 +108,61 @@ export function useUltronEngine() {
     setInlineError(null)
   }, [])
 
-  const stopWakeListener = useCallback(() => {
+  const clearWakeRestartTimer = useCallback(() => {
     if (wakeRestartTimerRef.current !== null) {
       window.clearTimeout(wakeRestartTimerRef.current)
       wakeRestartTimerRef.current = null
     }
-    const rec = wakeRecRef.current
-    if (rec) {
-      wakeRecRef.current = null
-      try {
-        rec.onresult = null
-        rec.onerror = null
-        rec.onend = null
-        rec.stop()
-      } catch {
-        // Ignore already stopped
-      }
+    if (wakeHandoffTimerRef.current !== null) {
+      window.clearTimeout(wakeHandoffTimerRef.current)
+      wakeHandoffTimerRef.current = null
     }
   }, [])
 
+  const stopWakeListener = useCallback(() => {
+    wakeSessionIdRef.current += 1
+    clearWakeRestartTimer()
+    const rec = wakeRecRef.current
+    if (rec) {
+      wakeRecRef.current = null
+      rec.onstart = null
+      rec.onresult = null
+      rec.onerror = null
+      rec.onend = null
+      try {
+        rec.abort()
+      } catch {
+        try {
+          rec.stop()
+        } catch {
+          // Already stopped
+        }
+      }
+    }
+  }, [clearWakeRestartTimer])
+
+  const scheduleWakeRestart = useCallback(
+    (delayMs = WAKE_RESTART_DELAY_MS) => {
+      clearWakeRestartTimer()
+      if (
+        !isMountedRef.current ||
+        !settingsRef.current.wakeWordEnabled ||
+        !speechSupported ||
+        stateRef.current !== 'IDLE' ||
+        wakePausedForTimerSpeechRef.current
+      ) {
+        return
+      }
+      wakeRestartTimerRef.current = window.setTimeout(() => {
+        wakeRestartTimerRef.current = null
+        launchWakeRef.current()
+      }, delayMs)
+    },
+    [clearWakeRestartTimer, speechSupported],
+  )
+
   const stopCommandListener = useCallback(() => {
+    commandSessionIdRef.current += 1
     if (silenceSubmitTimerRef.current !== null) {
       window.clearTimeout(silenceSubmitTimerRef.current)
       silenceSubmitTimerRef.current = null
@@ -119,13 +170,18 @@ export function useUltronEngine() {
     const rec = commandRecRef.current
     if (rec) {
       commandRecRef.current = null
+      rec.onstart = null
+      rec.onresult = null
+      rec.onerror = null
+      rec.onend = null
       try {
-        rec.onresult = null
-        rec.onerror = null
-        rec.onend = null
-        rec.stop()
+        rec.abort()
       } catch {
-        // Ignore already stopped
+        try {
+          rec.stop()
+        } catch {
+          // Already stopped
+        }
       }
     }
   }, [])
@@ -219,11 +275,21 @@ export function useUltronEngine() {
                   : lang === 'hinglish'
                     ? `${timer.label} complete ho gaya hai.`
                     : `${timer.label} is complete.`
-              void ttsEngine.speak({
-                text: alertLine,
-                settings: settingsRef.current,
-                onFallbackNotice: () => {},
-              })
+              wakePausedForTimerSpeechRef.current = true
+              stopWakeListener()
+              if (settingsRef.current.wakeWordEnabled) {
+                setWakeStatus('paused')
+              }
+              void ttsEngine
+                .speak({
+                  text: alertLine,
+                  settings: settingsRef.current,
+                  onFallbackNotice: () => {},
+                })
+                .finally(() => {
+                  wakePausedForTimerSpeechRef.current = false
+                  scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
+                })
             }
             return { ...timer, remainingSeconds: 0, completed: true }
           }
@@ -233,14 +299,16 @@ export function useUltronEngine() {
     }, 1000)
 
     return () => window.clearInterval(interval)
-  }, [timers, pushToast])
+  }, [timers, pushToast, scheduleWakeRestart, stopWakeListener])
 
   const processUserPrompt = useCallback(
     async (rawInput: string) => {
       const prompt = rawInput.trim()
       if (!prompt) {
+        setRetryStatus(null)
         setAssistantState('IDLE')
         setLiveTranscript('')
+        scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
         return
       }
 
@@ -251,9 +319,12 @@ export function useUltronEngine() {
       const abortController = new AbortController()
       requestAbortRef.current = abortController
 
+      stopWakeListener()
       ttsEngine.stop()
       setInlineError(null)
+      setRetryStatus(null)
       setLiveTranscript(prompt)
+      stateRef.current = 'THINKING'
       setAssistantState('THINKING')
 
       const priorHistory = messagesRef.current
@@ -271,9 +342,15 @@ export function useUltronEngine() {
           priorHistory,
           settingsRef.current,
           abortController.signal,
+          ({ attempt, maxRetries, delayMs, reason }) => {
+            if (myTurnId !== turnIdRef.current) return
+            const secs = (delayMs / 1000).toFixed(delayMs % 1000 === 0 ? 0 : 1)
+            setRetryStatus(`${reason} · Retry ${attempt}/${maxRetries} in ${secs}s`)
+          },
         )
 
         if (myTurnId !== turnIdRef.current) return
+        setRetryStatus(null)
 
         const parsed = parseGeminiResponse(result.rawText, prompt)
 
@@ -300,6 +377,7 @@ export function useUltronEngine() {
           executeAction(parsed.action)
         }
 
+        stateRef.current = 'SPEAKING'
         setAssistantState('SPEAKING')
         setLiveTranscript('')
 
@@ -338,12 +416,16 @@ export function useUltronEngine() {
           if (requestAbortRef.current === abortController) {
             requestAbortRef.current = null
           }
+          setRetryStatus(null)
+          stateRef.current = 'IDLE'
           setAssistantState('IDLE')
           setLiveTranscript('')
+          // Guarantee clean 300ms wake-word restart after TTS or error ends
+          scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
         }
       }
     },
-    [executeAction, pushToast],
+    [executeAction, pushToast, scheduleWakeRestart, stopWakeListener],
   )
 
   const startCommandListener = useCallback(() => {
@@ -353,6 +435,7 @@ export function useUltronEngine() {
         'Speech recognition is not supported in this browser. Use Chrome/Edge or type inside the Conversation drawer.'
       setInlineError(msg)
       pushToast({ kind: 'warning', title: 'Voice Input Unavailable', message: msg })
+      stateRef.current = 'IDLE'
       setAssistantState('IDLE')
       return
     }
@@ -362,7 +445,11 @@ export function useUltronEngine() {
     stopWakeListener()
     stopCommandListener()
 
+    const sessionId = commandSessionIdRef.current + 1
+    commandSessionIdRef.current = sessionId
+
     setInlineError(null)
+    setRetryStatus(null)
     setLiveTranscript('')
     pendingTranscriptRef.current = ''
 
@@ -374,6 +461,7 @@ export function useUltronEngine() {
     commandRecRef.current = rec
 
     const commitPending = () => {
+      if (sessionId !== commandSessionIdRef.current) return
       if (silenceSubmitTimerRef.current !== null) {
         window.clearTimeout(silenceSubmitTimerRef.current)
         silenceSubmitTimerRef.current = null
@@ -384,16 +472,21 @@ export function useUltronEngine() {
       if (captured) {
         void processUserPrompt(captured)
       } else {
+        stateRef.current = 'IDLE'
         setAssistantState('IDLE')
         setLiveTranscript('')
+        scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
       }
     }
 
     rec.onstart = () => {
+      if (sessionId !== commandSessionIdRef.current) return
+      stateRef.current = 'LISTENING'
       setAssistantState('LISTENING')
     }
 
     rec.onresult = (event) => {
+      if (sessionId !== commandSessionIdRef.current) return
       let interim = ''
       let finalText = ''
       for (let i = 0; i < event.results.length; i += 1) {
@@ -420,18 +513,30 @@ export function useUltronEngine() {
     }
 
     rec.onerror = (event) => {
+      if (sessionId !== commandSessionIdRef.current) return
       const msg = mapSpeechError(event.error)
       if (msg) {
         setInlineError(msg)
         pushToast({ kind: 'error', title: 'Microphone Issue', message: msg, durationMs: 5500 })
       }
       pendingTranscriptRef.current = ''
-      commandRecRef.current = null
+      if (commandRecRef.current === rec) {
+        commandRecRef.current = null
+      }
+      if (silenceSubmitTimerRef.current !== null) {
+        window.clearTimeout(silenceSubmitTimerRef.current)
+        silenceSubmitTimerRef.current = null
+      }
+      stateRef.current = 'IDLE'
       setAssistantState('IDLE')
       setLiveTranscript('')
+      if (event.error !== 'not-allowed' && event.error !== 'service-not-allowed') {
+        scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
+      }
     }
 
     rec.onend = () => {
+      if (sessionId !== commandSessionIdRef.current) return
       if (commandRecRef.current === rec) {
         commandRecRef.current = null
       }
@@ -439,20 +544,27 @@ export function useUltronEngine() {
       if (captured && stateRef.current === 'LISTENING') {
         commitPending()
       } else if (stateRef.current === 'LISTENING') {
+        stateRef.current = 'IDLE'
         setAssistantState('IDLE')
         setLiveTranscript('')
+        scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
       }
     }
 
     try {
+      stateRef.current = 'LISTENING'
       setAssistantState('LISTENING')
       rec.start()
     } catch {
-      commandRecRef.current = null
+      if (commandRecRef.current === rec) {
+        commandRecRef.current = null
+      }
+      stateRef.current = 'IDLE'
       setAssistantState('IDLE')
       setInlineError('Could not activate microphone. Click the mic button again to retry.')
+      scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
     }
-  }, [processUserPrompt, pushToast, stopCommandListener, stopWakeListener])
+  }, [processUserPrompt, pushToast, scheduleWakeRestart, stopCommandListener, stopWakeListener])
 
   const stopAll = useCallback(() => {
     turnIdRef.current += 1
@@ -460,10 +572,14 @@ export function useUltronEngine() {
     requestAbortRef.current = null
     stopCommandListener()
     ttsEngine.stop()
+    wakePausedForTimerSpeechRef.current = false
     pendingTranscriptRef.current = ''
+    setRetryStatus(null)
     setLiveTranscript('')
+    stateRef.current = 'IDLE'
     setAssistantState('IDLE')
-  }, [stopCommandListener])
+    scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
+  }, [scheduleWakeRestart, stopCommandListener])
 
   const toggleListening = useCallback(() => {
     ttsEngine.unlockAudio()
@@ -475,38 +591,40 @@ export function useUltronEngine() {
     startCommandListener()
   }, [startCommandListener, stopAll])
 
-  // Optional continuous wake-word listener ("Hey Ultron")
+  // Keep launchWakeRef synced with the latest race-free wake-word starter
   useEffect(() => {
-    if (!settings.wakeWordEnabled) {
-      stopWakeListener()
-      setWakeStatus('off')
-      return
-    }
-
-    if (!speechSupported) {
-      setWakeStatus('unavailable')
-      return
-    }
-
-    if (assistantState !== 'IDLE') {
-      stopWakeListener()
-      setWakeStatus('paused')
-      return
-    }
-
-    let cancelled = false
-
-    const launchWakeListener = () => {
-      if (cancelled || !settingsRef.current.wakeWordEnabled || stateRef.current !== 'IDLE') {
+    launchWakeRef.current = () => {
+      if (
+        !isMountedRef.current ||
+        !settingsRef.current.wakeWordEnabled ||
+        stateRef.current !== 'IDLE' ||
+        wakePausedForTimerSpeechRef.current
+      ) {
         return
       }
+
+      if (!speechSupported) {
+        setWakeStatus('unavailable')
+        return
+      }
+
+      // Never overlap with an active command recognition session
+      if (commandRecRef.current) {
+        scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
+        return
+      }
+
       const Ctor = getSpeechRecognitionCtor()
       if (!Ctor) {
         setWakeStatus('unavailable')
         return
       }
 
+      // Ensure any previous wake listener is cleanly torn down before starting a new one
       stopWakeListener()
+      const sessionId = wakeSessionIdRef.current + 1
+      wakeSessionIdRef.current = sessionId
+
       const rec = new Ctor()
       rec.continuous = true
       rec.interimResults = true
@@ -514,12 +632,28 @@ export function useUltronEngine() {
       rec.maxAlternatives = 2
       wakeRecRef.current = rec
 
+      const handleWakeEnded = () => {
+        if (sessionId !== wakeSessionIdRef.current) return
+        if (wakeRecRef.current === rec) {
+          wakeRecRef.current = null
+        }
+        if (
+          isMountedRef.current &&
+          settingsRef.current.wakeWordEnabled &&
+          stateRef.current === 'IDLE' &&
+          !wakePausedForTimerSpeechRef.current
+        ) {
+          scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
+        }
+      }
+
       rec.onstart = () => {
-        if (!cancelled) setWakeStatus('armed')
+        if (sessionId !== wakeSessionIdRef.current) return
+        setWakeStatus('armed')
       }
 
       rec.onresult = (event) => {
-        if (cancelled || stateRef.current !== 'IDLE') return
+        if (sessionId !== wakeSessionIdRef.current || stateRef.current !== 'IDLE') return
         for (let i = event.resultIndex; i < event.results.length; i += 1) {
           const transcript = event.results[i]?.[0]?.transcript ?? ''
           const wake = matchWakeWord(transcript)
@@ -535,7 +669,13 @@ export function useUltronEngine() {
                 message: 'Listening for your command...',
                 durationMs: 2200,
               })
-              startCommandListener()
+              // Short handoff delay ensures the wake recognition releases the mic cleanly
+              wakeHandoffTimerRef.current = window.setTimeout(() => {
+                wakeHandoffTimerRef.current = null
+                if (isMountedRef.current && stateRef.current === 'IDLE') {
+                  startCommandListener()
+                }
+              }, 120)
             }
             return
           }
@@ -543,8 +683,9 @@ export function useUltronEngine() {
       }
 
       rec.onerror = (event) => {
+        if (sessionId !== wakeSessionIdRef.current) return
+
         if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-          cancelled = true
           stopWakeListener()
           setWakeStatus('unavailable')
           setSettings((prev) => ({ ...prev, wakeWordEnabled: false }))
@@ -553,30 +694,76 @@ export function useUltronEngine() {
             title: 'Wake Word Disabled',
             message: 'Microphone permission was denied for continuous listening.',
           })
+          return
+        }
+
+        // Recoverable errors (no-speech, aborted, transient network/audio-capture):
+        // tear down stale instance and schedule a single clean 300ms restart.
+        if (
+          event.error === 'no-speech' ||
+          event.error === 'aborted' ||
+          event.error === 'network' ||
+          event.error === 'audio-capture'
+        ) {
+          if (wakeRecRef.current === rec) {
+            wakeRecRef.current = null
+          }
+          rec.onstart = null
+          rec.onresult = null
+          rec.onerror = null
+          rec.onend = null
+          try {
+            rec.abort()
+          } catch {
+            // Already stopped
+          }
+          scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
         }
       }
 
-      rec.onend = () => {
-        if (wakeRecRef.current === rec) {
-          wakeRecRef.current = null
-        }
-        if (!cancelled && settingsRef.current.wakeWordEnabled && stateRef.current === 'IDLE') {
-          wakeRestartTimerRef.current = window.setTimeout(launchWakeListener, 650)
-        }
-      }
+      rec.onend = handleWakeEnded
 
       try {
         rec.start()
       } catch {
-        wakeRestartTimerRef.current = window.setTimeout(launchWakeListener, 1200)
+        if (wakeRecRef.current === rec) {
+          wakeRecRef.current = null
+        }
+        scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
       }
     }
+  }, [
+    processUserPrompt,
+    pushToast,
+    scheduleWakeRestart,
+    speechSupported,
+    startCommandListener,
+    stopWakeListener,
+  ])
 
-    const initialTimer = window.setTimeout(launchWakeListener, 280)
+  // Manage wake-word enabled/language/state transitions cleanly
+  useEffect(() => {
+    if (!settings.wakeWordEnabled) {
+      stopWakeListener()
+      setWakeStatus('off')
+      return
+    }
+
+    if (!speechSupported) {
+      stopWakeListener()
+      setWakeStatus('unavailable')
+      return
+    }
+
+    if (assistantState !== 'IDLE') {
+      stopWakeListener()
+      setWakeStatus('paused')
+      return
+    }
+
+    scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
 
     return () => {
-      cancelled = true
-      window.clearTimeout(initialTimer)
       stopWakeListener()
     }
   }, [
@@ -584,9 +771,7 @@ export function useUltronEngine() {
     settings.languageMode,
     assistantState,
     speechSupported,
-    processUserPrompt,
-    pushToast,
-    startCommandListener,
+    scheduleWakeRestart,
     stopWakeListener,
   ])
 
@@ -659,6 +844,7 @@ export function useUltronEngine() {
     messages,
     assistantState,
     liveTranscript,
+    retryStatus,
     inlineError,
     toasts,
     timers,

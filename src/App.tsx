@@ -76,6 +76,7 @@ export function App() {
           <MicControls
             state={engine.assistantState}
             liveTranscript={engine.liveTranscript}
+            retryStatus={engine.retryStatus}
             inlineError={engine.inlineError}
             wakeStatus={engine.wakeStatus}
             hasGeminiKey={hasGeminiKey}

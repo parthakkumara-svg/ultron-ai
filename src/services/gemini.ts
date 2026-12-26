@@ -67,7 +67,38 @@ function buildSystemInstruction(settings: UltronSettings): string {
   ].join('\n\n')
 }
 
-function mapGeminiError(status: number, message: string): { friendly: string; canFallback: boolean } {
+const RETRY_DELAYS_MS = [1500, 3000] as const
+
+export type GeminiRetryHandler = (info: {
+  attempt: number
+  maxRetries: number
+  delayMs: number
+  reason: string
+}) => void
+
+function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(new GeminiError('Request cancelled.'))
+  }
+  return new Promise((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+
+    const onAbort = () => {
+      window.clearTimeout(timer)
+      reject(new GeminiError('Request cancelled.'))
+    }
+
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+function mapGeminiError(
+  status: number,
+  message: string,
+): { friendly: string; retryable: boolean; retryReason?: string } {
   const lower = message.toLowerCase()
 
   if (
@@ -79,34 +110,48 @@ function mapGeminiError(status: number, message: string): { friendly: string; ca
   ) {
     return {
       friendly: 'Invalid Gemini API key. Open Settings and paste a valid key from Google AI Studio.',
-      canFallback: false,
+      retryable: false,
     }
   }
 
   if (status === 404 || lower.includes('not found') || lower.includes('not supported')) {
     return {
       friendly: `Model unavailable (${message || '404'}). Check your Gemini API key and model access.`,
-      canFallback: false,
+      retryable: false,
     }
   }
 
-  if (status === 429 || lower.includes('quota') || lower.includes('rate limit') || lower.includes('resource_exhausted')) {
+  if (
+    status === 429 ||
+    lower.includes('quota') ||
+    lower.includes('rate limit') ||
+    lower.includes('resource_exhausted')
+  ) {
     return {
       friendly: 'Gemini rate limit or quota reached. Please wait a moment and try again.',
-      canFallback: false,
+      retryable: status === 429 || lower.includes('rate limit') || lower.includes('resource_exhausted'),
+      retryReason: 'Rate limited',
+    }
+  }
+
+  if (status === 503 || lower.includes('unavailable') || lower.includes('overloaded')) {
+    return {
+      friendly: 'Gemini service is temporarily busy. Please try again in a moment.',
+      retryable: true,
+      retryReason: 'Service busy',
     }
   }
 
   if (status >= 500) {
     return {
       friendly: 'Gemini service is temporarily busy. Please try again in a moment.',
-      canFallback: false,
+      retryable: false,
     }
   }
 
   return {
     friendly: message || `Gemini request failed (HTTP ${status}).`,
-    canFallback: false,
+    retryable: false,
   }
 }
 
@@ -126,7 +171,13 @@ async function requestGeminiModel(
   systemInstruction: string,
   contents: GeminiContent[],
   signal?: AbortSignal,
-): Promise<{ text: string; status: number; errorMessage?: string; canFallback?: boolean }> {
+): Promise<{
+  text: string
+  status: number
+  errorMessage?: string
+  retryable?: boolean
+  retryReason?: string
+}> {
   const controller = new AbortController()
   const timeoutId = window.setTimeout(() => controller.abort('timeout'), REQUEST_TIMEOUT_MS)
 
@@ -162,11 +213,15 @@ async function requestGeminiModel(
     try {
       data = (await response.json()) as GeminiApiResponse
     } catch {
+      const retryable = response.status === 429 || response.status === 503
       return {
         text: '',
         status: response.status,
-        errorMessage: 'Received unreadable JSON from Gemini.',
-        canFallback: false,
+        errorMessage: retryable
+          ? 'Gemini service is temporarily busy. Please try again in a moment.'
+          : 'Received unreadable JSON from Gemini.',
+        retryable,
+        retryReason: retryable ? 'Service busy' : undefined,
       }
     }
 
@@ -177,7 +232,8 @@ async function requestGeminiModel(
         text: '',
         status: response.status,
         errorMessage: mapped.friendly,
-        canFallback: mapped.canFallback,
+        retryable: mapped.retryable,
+        retryReason: mapped.retryReason,
       }
     }
 
@@ -197,7 +253,7 @@ async function requestGeminiModel(
           finishReason && finishReason !== 'STOP'
             ? `Gemini halted response (${finishReason}). Please rephrase your command.`
             : 'Gemini returned an empty response. Please try again.',
-        canFallback: false,
+        retryable: false,
       }
     }
 
@@ -211,7 +267,8 @@ async function requestGeminiModel(
         text: '',
         status: 408,
         errorMessage: 'Gemini request timed out. Check your connection and try again.',
-        canFallback: true,
+        retryable: true,
+        retryReason: 'Request timed out',
       }
     }
     return {
@@ -221,7 +278,8 @@ async function requestGeminiModel(
         err instanceof Error && err.message.toLowerCase().includes('fetch')
           ? 'Network error reaching Gemini API. Check your internet connection.'
           : 'Could not connect to Gemini API.',
-      canFallback: false,
+      retryable: true,
+      retryReason: 'Network issue',
     }
   } finally {
     window.clearTimeout(timeoutId)
@@ -234,6 +292,7 @@ export async function generateUltronReply(
   history: ChatMessage[],
   settings: UltronSettings,
   signal?: AbortSignal,
+  onRetry?: GeminiRetryHandler,
 ): Promise<GeminiResult> {
   const apiKey = settings.geminiApiKey.trim()
   if (!apiKey) {
@@ -242,11 +301,12 @@ export async function generateUltronReply(
 
   const systemInstruction = buildSystemInstruction(settings)
   const contents = buildConversationContents(history, userPrompt)
+  const model = GEMINI_MODELS[0]
+  const maxRetries = RETRY_DELAYS_MS.length
 
   let lastError = 'Unable to reach Gemini right now.'
 
-  for (let i = 0; i < GEMINI_MODELS.length; i += 1) {
-    const model = GEMINI_MODELS[i]
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     const result = await requestGeminiModel(model, apiKey, systemInstruction, contents, signal)
 
     if (result.text) {
@@ -254,10 +314,20 @@ export async function generateUltronReply(
     }
 
     lastError = result.errorMessage || lastError
-    const hasBackup = i < GEMINI_MODELS.length - 1
-    if (!result.canFallback || !hasBackup) {
+
+    if (!result.retryable || attempt >= maxRetries) {
       break
     }
+
+    const delayMs = RETRY_DELAYS_MS[attempt]
+    onRetry?.({
+      attempt: attempt + 1,
+      maxRetries,
+      delayMs,
+      reason: result.retryReason ?? 'Temporary error',
+    })
+
+    await sleepWithSignal(delayMs, signal)
   }
 
   throw new GeminiError(lastError)

@@ -1,0 +1,261 @@
+import type { UltronAction } from '../types/ultron'
+
+export interface ParsedGeminiReply {
+  displayText: string
+  speechText: string
+  action: UltronAction | null
+  actionParseWarning?: string
+}
+
+const ACTION_BLOCK_REGEX = /<<ACTION>>([\s\S]*?)<<END>>/gi
+const STRAY_ACTION_TAIL_REGEX = /<<ACTION>>[\s\S]*$/i
+const STRAY_MARKERS_REGEX = /<<\s*(?:ACTION|END)\s*>>/gi
+
+function isSafeHttpUrl(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return null
+
+  try {
+    // Explicitly block non-http(s) URI schemes such as javascript:, data:, vbscript:
+    if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed) && !/^https?:\/\//i.test(trimmed)) {
+      return null
+    }
+    const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`
+    const parsed = new URL(candidate)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null
+    }
+    return parsed.toString()
+  } catch {
+    return null
+  }
+}
+
+function validateActionPayload(raw: unknown): UltronAction | null {
+  if (!raw || typeof raw !== 'object') return null
+  const record = raw as Record<string, unknown>
+  const actionType = record.type
+
+  if (actionType === 'open_url') {
+    if (typeof record.url !== 'string') return null
+    const safeUrl = isSafeHttpUrl(record.url)
+    if (!safeUrl) return null
+
+    let label = typeof record.label === 'string' && record.label.trim() ? record.label.trim() : ''
+    if (!label) {
+      try {
+        label = new URL(safeUrl).hostname.replace(/^www\./, '')
+      } catch {
+        label = 'Link'
+      }
+    }
+    return {
+      type: 'open_url',
+      url: safeUrl,
+      label: label.slice(0, 60),
+    }
+  }
+
+  if (actionType === 'start_timer') {
+    const rawMinutes =
+      typeof record.minutes === 'number'
+        ? record.minutes
+        : typeof record.minutes === 'string'
+          ? Number.parseFloat(record.minutes)
+          : Number.NaN
+
+    if (!Number.isFinite(rawMinutes) || rawMinutes <= 0) return null
+    const minutes = Math.min(Math.max(rawMinutes, 0.1), 240)
+    const label =
+      typeof record.label === 'string' && record.label.trim()
+        ? record.label.trim().slice(0, 48)
+        : 'Ultron Timer'
+
+    return {
+      type: 'start_timer',
+      minutes,
+      label,
+    }
+  }
+
+  return null
+}
+
+/**
+ * Normalizes known bare URLs when the user's original transcript specifically requested a search/play.
+ */
+function refineActionWithUserIntent(action: UltronAction, userPrompt: string): UltronAction {
+  if (action.type !== 'open_url') return action
+
+  const cleanPrompt = userPrompt.trim()
+  const lower = cleanPrompt.toLowerCase()
+
+  try {
+    const urlObj = new URL(action.url)
+    const isBareYoutube =
+      (urlObj.hostname === 'youtube.com' ||
+        urlObj.hostname === 'www.youtube.com' ||
+        urlObj.hostname === 'm.youtube.com') &&
+      (urlObj.pathname === '/' || urlObj.pathname === '') &&
+      !urlObj.searchParams.has('v') &&
+      !urlObj.searchParams.has('search_query')
+
+    if (isBareYoutube) {
+      const ytMatch =
+        cleanPrompt.match(/youtube\s+(?:pe|par|on|me)?\s*(.+?)\s*(?:chalao|play|search|lagao|dikhao|chala\s*do)?$/i) ||
+        cleanPrompt.match(/(?:play|search)\s+(.+?)\s+(?:on|in)\s+youtube/i)
+      const query = ytMatch?.[1]?.trim()
+      if (query && !/^(open|kholo|khol\s*do)$/i.test(query)) {
+        return {
+          type: 'open_url',
+          url: `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`,
+          label: `YouTube: ${query.slice(0, 32)}`,
+        }
+      }
+    }
+
+    const isBareGoogle =
+      (urlObj.hostname === 'google.com' || urlObj.hostname === 'www.google.com') &&
+      (urlObj.pathname === '/' || urlObj.pathname === '') &&
+      !urlObj.searchParams.has('q')
+
+    if (isBareGoogle) {
+      const gMatch =
+        cleanPrompt.match(/google\s+(?:pe|par|on)?\s*(.+?)\s*(?:search\s*karo|search|dhoondo|find|kholo)?$/i) ||
+        cleanPrompt.match(/(?:search|google)\s+(.+?)$/i)
+      const query = gMatch?.[1]?.replace(/\s*(?:on|pe|par)\s*google$/i, '').trim()
+      if (query && !/^(open|kholo|khol\s*do)$/i.test(query)) {
+        return {
+          type: 'open_url',
+          url: `https://www.google.com/search?q=${encodeURIComponent(query)}`,
+          label: `Google: ${query.slice(0, 32)}`,
+        }
+      }
+    }
+
+    if (lower.includes('chatgpt') && urlObj.hostname.includes('openai.com')) {
+      return {
+        type: 'open_url',
+        url: 'https://chatgpt.com',
+        label: 'ChatGPT',
+      }
+    }
+  } catch {
+    return action
+  }
+
+  return action
+}
+
+/**
+ * Removes markdown syntax, action tags, emojis, and excess whitespace so TTS sounds natural.
+ */
+export function sanitizeForSpeech(input: string): string {
+  if (!input) return ''
+
+  let text = input
+    .replace(ACTION_BLOCK_REGEX, ' ')
+    .replace(STRAY_ACTION_TAIL_REGEX, ' ')
+    .replace(STRAY_MARKERS_REGEX, ' ')
+    // Remove fenced code blocks
+    .replace(/```[\s\S]*?```/g, ' ')
+    // Replace markdown links [label](url) with label
+    .replace(/\[([^\]]+)\]\((?:https?:\/\/[^)]+)\)/g, '$1')
+    // Remove inline code backticks while preserving inner text
+    .replace(/`([^`]*)`/g, '$1')
+    // Remove headings, blockquotes, list markers
+    .replace(/^[ \t]*(?:#{1,6}|>|[-*+]|\d+\.)[ \t]+/gm, '')
+    // Remove emphasis/strikethrough/tilde/backslash symbols
+    .replace(/\*{1,3}|_{1,3}|~~|`/g, '')
+    // Strip emojis & pictographic symbols safely
+    .replace(/[\p{Extended_Pictographic}\p{Emoji_Presentation}\uFE0F\u200D]/gu, '')
+    // Remove raw standalone URLs from speech
+    .replace(/https?:\/\/\S+/g, '')
+    // Collapse whitespace
+    .replace(/\s+/g, ' ')
+    .trim()
+
+  // Remove orphaned lone hash symbols
+  text = text.replace(/#/g, '').replace(/\s+/g, ' ').trim()
+  return text
+}
+
+export function cleanDisplayText(input: string): string {
+  if (!input) return ''
+  return input
+    .replace(ACTION_BLOCK_REGEX, '')
+    .replace(STRAY_ACTION_TAIL_REGEX, '')
+    .replace(STRAY_MARKERS_REGEX, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
+/**
+ * Defensive parser for Gemini responses with optional <<ACTION>>{...}<<END>> tags.
+ * Never throws, even on malformed JSON, truncated tags, or empty responses.
+ */
+export function parseGeminiResponse(rawText: string, userPrompt = ''): ParsedGeminiReply {
+  if (typeof rawText !== 'string' || !rawText.trim()) {
+    return {
+      displayText: 'Sorry, I received an empty response. Please try again.',
+      speechText: 'Sorry, I received an empty response. Please try again.',
+      action: null,
+    }
+  }
+
+  let extractedAction: UltronAction | null = null
+  let actionParseWarning: string | undefined
+
+  try {
+    const matches = Array.from(rawText.matchAll(ACTION_BLOCK_REGEX))
+    if (matches.length > 0) {
+      const candidateRaw = matches[matches.length - 1]?.[1]?.trim() ?? ''
+      if (candidateRaw) {
+        // Strip accidental markdown code fence inside action tag if Gemini slipped one in
+        const unwrapped = candidateRaw
+          .replace(/^```(?:json)?\s*/i, '')
+          .replace(/\s*```$/i, '')
+          .trim()
+
+        try {
+          const parsedJson = JSON.parse(unwrapped)
+          const validated = validateActionPayload(parsedJson)
+          if (validated) {
+            extractedAction = refineActionWithUserIntent(validated, userPrompt)
+          } else {
+            actionParseWarning = 'Ignored an invalid browser action from AI response.'
+          }
+        } catch {
+          actionParseWarning = 'Could not parse action JSON; continuing with voice reply.'
+        }
+      }
+    }
+  } catch {
+    actionParseWarning = 'Action parser recovered from an unexpected format.'
+  }
+
+  const display = cleanDisplayText(rawText)
+  const speech = sanitizeForSpeech(display)
+
+  const fallbackText = extractedAction
+    ? extractedAction.type === 'open_url'
+      ? `Opening ${extractedAction.label}.`
+      : `Starting ${extractedAction.label} for ${extractedAction.minutes} minutes.`
+    : 'Done.'
+
+  return {
+    displayText: display || fallbackText,
+    speechText: speech || fallbackText,
+    action: extractedAction,
+    actionParseWarning,
+  }
+}
+
+export function formatTimerDuration(totalSeconds: number): string {
+  const clamped = Math.max(0, Math.floor(totalSeconds))
+  const hours = Math.floor(clamped / 3600)
+  const minutes = Math.floor((clamped % 3600) / 60)
+  const seconds = clamped % 60
+  const pad = (n: number) => n.toString().padStart(2, '0')
+  return hours > 0 ? `${hours}:${pad(minutes)}:${pad(seconds)}` : `${pad(minutes)}:${pad(seconds)}`
+}

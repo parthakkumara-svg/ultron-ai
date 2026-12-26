@@ -1,0 +1,125 @@
+import React from 'react'
+import { AlertCircle, Mic, MicOff, Square, X } from 'lucide-react'
+import type { WakeStatus } from '../hooks/useUltronEngine'
+import type { AssistantState } from '../types/ultron'
+
+interface MicControlsProps {
+  state: AssistantState
+  liveTranscript: string
+  inlineError: string | null
+  wakeStatus: WakeStatus
+  hasGeminiKey: boolean
+  onToggleMic: () => void
+  onDismissError: () => void
+  onOpenSettings: () => void
+}
+
+const STATUS_LABEL: Record<AssistantState, string> = {
+  IDLE: 'IDLE',
+  LISTENING: 'LISTENING...',
+  THINKING: 'THINKING...',
+  SPEAKING: 'SPEAKING...',
+}
+
+export const MicControls: React.FC<MicControlsProps> = ({
+  state,
+  liveTranscript,
+  inlineError,
+  wakeStatus,
+  hasGeminiKey,
+  onToggleMic,
+  onDismissError,
+  onOpenSettings,
+}) => {
+  const isBusy = state === 'THINKING' || state === 'SPEAKING'
+  const isListening = state === 'LISTENING'
+
+  return (
+    <div className="relative z-10 flex w-full max-w-md flex-col items-center px-5 text-center">
+      {/* Crisp minimal status text directly beneath the orb */}
+      <p
+        id="ultron-status-label"
+        className={`font-display text-xs sm:text-[13px] font-medium tracking-[0.44em] select-none transition-all duration-300 ${
+          state === 'IDLE'
+            ? 'text-white/55'
+            : state === 'LISTENING'
+              ? 'text-crimson-core drop-shadow-[0_0_14px_rgba(255,44,72,0.85)]'
+              : 'text-crimson-bright drop-shadow-[0_0_12px_rgba(255,26,53,0.75)]'
+        }`}
+      >
+        {STATUS_LABEL[state]}
+      </p>
+
+      {/* Sleek mic toggle button below the status text */}
+      <div className="mt-6 flex items-center justify-center">
+        <button
+          type="button"
+          id="ultron-mic-btn"
+          onClick={onToggleMic}
+          aria-label={isListening ? 'Stop listening' : isBusy ? 'Interrupt ULTRON' : 'Start listening'}
+          className={`group relative flex h-14 w-14 sm:h-[60px] sm:w-[60px] cursor-pointer items-center justify-center rounded-full border backdrop-blur-md transition-all duration-250 focus:outline-none focus-visible:ring-2 focus-visible:ring-crimson/70 ${
+            isListening
+              ? 'border-crimson-bright bg-crimson/28 text-white shadow-[0_0_32px_rgba(255,26,53,0.58),inset_0_0_14px_rgba(255,110,126,0.35)] scale-105'
+              : isBusy
+                ? 'border-crimson/60 bg-crimson/18 text-crimson-core shadow-[0_0_24px_rgba(255,26,53,0.38)] hover:bg-crimson/28'
+                : 'border-white/15 bg-[#120406]/80 text-white/85 shadow-[0_10px_30px_rgba(0,0,0,0.65)] hover:border-crimson/60 hover:bg-crimson/15 hover:text-white hover:shadow-[0_0_24px_rgba(255,26,53,0.32)]'
+          }`}
+        >
+          {isListening ? (
+            <Mic className="h-6 w-6 animate-pulse" />
+          ) : isBusy ? (
+            <Square className="h-5 w-5 fill-current" />
+          ) : (
+            <Mic className="h-6 w-6 transition-transform duration-200 group-hover:scale-110" />
+          )}
+        </button>
+      </div>
+
+      {/* Subtle shortcut caption / live caption (non-blocking, single whisper line) */}
+      <div className="mt-4 min-h-[22px] w-full">
+        {liveTranscript ? (
+          <p className="mx-auto max-w-sm truncate font-sans text-xs sm:text-sm text-white/80">
+            “{liveTranscript}”
+          </p>
+        ) : (
+          <p className="font-mono text-[10px] tracking-[0.2em] text-white/32 uppercase select-none">
+            {wakeStatus === 'armed'
+              ? 'Say “Hey Ultron” · Space · Ctrl+Shift+U'
+              : 'Space · Ctrl+Shift+U'}
+          </p>
+        )}
+      </div>
+
+      {/* Compact setup nudge only when no Gemini key is configured */}
+      {!hasGeminiKey && !inlineError && (
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          className="mt-3 inline-flex cursor-pointer items-center gap-2 rounded-full border border-crimson/25 bg-crimson/10 px-3.5 py-1 font-sans text-[11px] text-crimson-core/90 transition-colors hover:border-crimson/55 hover:bg-crimson/20 hover:text-white"
+        >
+          <MicOff className="h-3 w-3 opacity-80" />
+          <span>Add Gemini API key in Settings to activate AI</span>
+        </button>
+      )}
+
+      {/* Friendly inline error notice (never traps app in THINKING/SPEAKING) */}
+      {inlineError && (
+        <div
+          role="alert"
+          className="mt-3 flex max-w-sm items-start gap-2.5 rounded-xl border border-crimson/40 bg-[#1a0508]/92 px-3.5 py-2.5 text-left text-xs text-rose-100 shadow-[0_10px_28px_rgba(0,0,0,0.65)] backdrop-blur-md"
+        >
+          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-crimson-bright" />
+          <p className="flex-1 leading-relaxed">{inlineError}</p>
+          <button
+            type="button"
+            onClick={onDismissError}
+            aria-label="Dismiss error"
+            className="cursor-pointer rounded p-0.5 text-white/50 transition-colors hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}

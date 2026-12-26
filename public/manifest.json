@@ -1,0 +1,18 @@
+{
+  "name": "ULTRON Voice Assistant",
+  "short_name": "ULTRON",
+  "description": "Futuristic crimson AI voice assistant powered by Gemini and ElevenLabs",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#050101",
+  "theme_color": "#050101",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

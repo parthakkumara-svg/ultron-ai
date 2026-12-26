@@ -1,0 +1,40 @@
+# ULTRON — Voice Assistant
+
+A futuristic, crimson-obsidian AI voice assistant web application built with **React**, **Vite**, **TypeScript**, and **Tailwind CSS**.
+
+## Features
+
+- **Reel-Accurate Red Aesthetic**: Deep obsidian canvas (`#050101`), animated perspective crimson neon grid floor, and a glowing concentric Canvas/CSS orb visualizer driven by Web Audio API `AnalyserNode` (`IDLE`, `LISTENING...`, `THINKING...`, `SPEAKING...`).
+- **Clutter-Free Layout**: Floating top-right conversation Memory drawer and sliding Settings Gear drawer keep the orb front and center.
+- **Voice Input & Wake Word**:
+  - `Web Speech API` tuned for Indian accents (`en-IN` default, switchable to `hi-IN`).
+  - Optional continuous `"Hey Ultron"` fuzzy wake-word listener (supports trailing commands spoken in the same breath).
+  - Global shortcuts: `Space` (outside text inputs) and `Ctrl+Shift+U` to toggle the mic instantly.
+- **Gemini AI Brain + Bulletproof Action Parsing**:
+  - Direct frontend calls to `gemini-2.5-flash` with automatic fallback to `gemini-2.0-flash`.
+  - Sends system instructions + last 12 messages from `localStorage`.
+  - Defensive `try/catch` extractor for `<<ACTION>>{...}<<END>>` tags — malformed JSON, truncated tags, or unsafe URLs never crash or leak to speech.
+  - Smart actions: YouTube search/play, ChatGPT, Google search, and floating countdown/Pomodoro timers with audio + voice alerts.
+  - Graceful popup-blocker toast fallback (`Click to open [label]`).
+- **ElevenLabs Multilingual TTS**:
+  - Uses `/v1/text-to-speech/{voice_id}` with `eleven_multilingual_v2`.
+  - Strips markdown, emojis, code, and action tags prior to synthesis.
+  - Buffers the audio fully before playback with a **150ms silence lead-in** so opening words are never clipped.
+  - Automatic fallback to `window.speechSynthesis` (`en-IN` / `hi-IN`) with non-intrusive toast notification.
+- **Zero Hardcoded Keys**: Gemini API Key, ElevenLabs API Key, Voice ID, System Prompt, Language Mode, Tone Preset, Wake Word preference, and chat history persist strictly in the user's browser `localStorage`.
+
+## Local Development
+
+```bash
+npm install
+npm run dev
+```
+
+## Production Build
+
+```bash
+npm run build
+npm run preview
+```
+
+Deploy directly to **Vercel** by connecting this repository (no server environment variables required).

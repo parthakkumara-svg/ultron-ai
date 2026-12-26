@@ -1,0 +1,283 @@
+@import "tailwindcss";
+
+@theme {
+  --color-obsidian: #050101;
+  --color-obsidian-soft: #0c0304;
+  --color-crimson: #ff1a35;
+  --color-crimson-bright: #ff445c;
+  --color-crimson-core: #ff7a8a;
+  --color-crimson-deep: #8f071a;
+  --color-ember: #b80c24;
+  --font-display: "Orbitron", "Space Grotesk", system-ui, sans-serif;
+  --font-sans: "Space Grotesk", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: #050101;
+    color: #f6eaec;
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  ::selection {
+    background: rgba(255, 26, 53, 0.35);
+    color: #fff5f6;
+  }
+}
+
+/* Custom sleek crimson scrollbars for drawers */
+.ultron-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+
+.ultron-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.ultron-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 26, 53, 0.28);
+  border-radius: 9999px;
+}
+
+.ultron-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 26, 53, 0.5);
+}
+
+/* Subtle animated perspective red neon grid floor */
+.ultron-grid-stage {
+  position: fixed;
+  inset: auto 0 0 0;
+  height: 38vh;
+  min-height: 210px;
+  max-height: 340px;
+  perspective: 260px;
+  perspective-origin: 50% 0%;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 1;
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    rgba(0, 0, 0, 0.35) 18%,
+    rgba(0, 0, 0, 0.85) 62%,
+    #000 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    rgba(0, 0, 0, 0.35) 18%,
+    rgba(0, 0, 0, 0.85) 62%,
+    #000 100%
+  );
+}
+
+.ultron-grid-plane {
+  position: absolute;
+  left: -80%;
+  right: -80%;
+  top: 0;
+  height: 380%;
+  transform: rotateX(68deg);
+  transform-origin: 50% 0%;
+  background-image:
+    linear-gradient(to right, rgba(255, 28, 56, 0.36) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 28, 56, 0.42) 1px, transparent 1px);
+  background-size: 56px 56px;
+  filter: drop-shadow(0 0 3px rgba(255, 26, 53, 0.32));
+  animation: ultron-grid-scroll 5.5s linear infinite;
+  will-change: background-position;
+}
+
+.ultron-grid-horizon {
+  position: fixed;
+  left: 50%;
+  bottom: 0;
+  width: 150vw;
+  height: 320px;
+  transform: translateX(-50%);
+  background: radial-gradient(
+    ellipse 58% 65% at 50% 100%,
+    rgba(255, 22, 52, 0.28) 0%,
+    rgba(165, 8, 28, 0.1) 50%,
+    transparent 78%
+  );
+  pointer-events: none;
+  z-index: 0;
+}
+
+@keyframes ultron-grid-scroll {
+  0% {
+    background-position: 0 0, 0 0;
+  }
+  100% {
+    background-position: 0 0, 0 56px;
+  }
+}
+
+/* Concentric orb ambient CSS animations */
+@keyframes ultron-spin-cw {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes ultron-spin-ccw {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes ultron-breathe {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.78;
+  }
+  50% {
+    transform: scale(1.045);
+    opacity: 1;
+  }
+}
+
+@keyframes ultron-listen-pulse {
+  0%, 100% {
+    transform: scale(1.04);
+    opacity: 0.9;
+  }
+  50% {
+    transform: scale(1.13);
+    opacity: 1;
+  }
+}
+
+@keyframes ultron-ripple {
+  0% {
+    transform: scale(0.72);
+    opacity: 0.82;
+  }
+  100% {
+    transform: scale(1.42);
+    opacity: 0;
+  }
+}
+
+@keyframes ultron-status-glow {
+  0%, 100% {
+    opacity: 0.82;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes ultron-toast-in {
+  0% {
+    opacity: 0;
+    transform: translateY(14px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-ultron-spin-slow {
+  animation: ultron-spin-cw 22s linear infinite;
+}
+
+.animate-ultron-spin-slow-rev {
+  animation: ultron-spin-ccw 28s linear infinite;
+}
+
+.animate-ultron-spin-fast {
+  animation: ultron-spin-cw 2.1s linear infinite;
+}
+
+.animate-ultron-spin-fast-rev {
+  animation: ultron-spin-ccw 1.5s linear infinite;
+}
+
+.animate-ultron-breathe {
+  animation: ultron-breathe 3.8s ease-in-out infinite;
+}
+
+.animate-ultron-listen {
+  animation: ultron-listen-pulse 1.25s ease-in-out infinite;
+}
+
+.animate-ultron-ripple {
+  animation: ultron-ripple 1.4s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.animate-ultron-toast {
+  animation: ultron-toast-in 0.28s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes ultron-scanline {
+  0% {
+    transform: translateY(-100%);
+  }
+  100% {
+    transform: translateY(100vh);
+  }
+}
+
+.ultron-vignette {
+  background: radial-gradient(
+    circle at 50% 44%,
+    rgba(255, 22, 48, 0.08) 0%,
+    rgba(5, 1, 1, 0) 42%,
+    rgba(2, 0, 0, 0.85) 100%
+  );
+}
+
+/* Safe area helpers for mobile home screen */
+.safe-top {
+  padding-top: max(1rem, env(safe-area-inset-top));
+}
+
+.safe-bottom {
+  padding-bottom: max(1.25rem, env(safe-area-inset-bottom));
+}
+
+/* Frosted obsidian surface for drawers & floating controls */
+.glass-obsidian {
+  background: linear-gradient(160deg, rgba(20, 6, 8, 0.9) 0%, rgba(7, 2, 3, 0.94) 100%);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 34, 58, 0.18);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.78), inset 0 1px 0 rgba(255, 90, 108, 0.08);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ultron-grid-plane,
+  .animate-ultron-spin-slow,
+  .animate-ultron-spin-slow-rev,
+  .animate-ultron-spin-fast,
+  .animate-ultron-spin-fast-rev,
+  .animate-ultron-breathe,
+  .animate-ultron-listen,
+  .animate-ultron-ripple {
+    animation: none;
+  }
+}

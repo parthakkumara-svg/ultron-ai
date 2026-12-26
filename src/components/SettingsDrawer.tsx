@@ -411,6 +411,38 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                 />
               </button>
             </div>
+
+            {/* Sound Effects Toggle */}
+            <div className="flex items-center justify-between rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-3">
+              <div className="pr-3">
+                <div className="text-xs font-medium text-white/90">
+                  Sound Effects (SFX)
+                </div>
+                <div className="mt-0.5 text-[10px] text-white/45">
+                  Subtle Web Audio chimes for wake &amp; actions
+                </div>
+              </div>
+              <button
+                type="button"
+                id="sfx-toggle"
+                role="switch"
+                aria-checked={settings.soundEffectsEnabled}
+                onClick={() =>
+                  onUpdate({ soundEffectsEnabled: !settings.soundEffectsEnabled })
+                }
+                className={`relative h-6 w-11 shrink-0 cursor-pointer rounded-full border transition-colors duration-200 ${
+                  settings.soundEffectsEnabled
+                    ? 'border-crimson-bright bg-crimson/80 shadow-[0_0_12px_rgba(255,26,53,0.5)]'
+                    : 'border-white/20 bg-white/10'
+                }`}
+              >
+                <span
+                  className={`block h-4.5 w-4.5 rounded-full bg-white shadow transition-transform duration-200 ${
+                    settings.soundEffectsEnabled ? 'translate-x-5' : 'translate-x-0.5'
+                  }`}
+                />
+              </button>
+            </div>
           </section>
 
           <hr className="border-white/8" />

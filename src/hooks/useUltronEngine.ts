@@ -17,10 +17,12 @@ import {
   startGoogleRedirectSignIn,
 } from '../services/googleAuth'
 import { createCalendarEvent, listUpcomingCalendarEvents } from '../services/googleCalendar'
+import { sfxEngine } from '../services/sfx'
 import {
   getSpeechRecognitionCtor,
   isSpeechRecognitionSupported,
   mapSpeechError,
+  matchStopInterrupt,
   matchWakeWord,
   type SpeechRecognitionInstance,
 } from '../services/speech'
@@ -28,9 +30,11 @@ import {
   clearMessages,
   loadGoogleSession,
   loadMessages,
+  loadNotes,
   loadSettings,
   saveGoogleSession,
   saveMessages,
+  saveNotes,
   saveSettings,
 } from '../services/storage'
 import { ttsEngine } from '../services/tts'
@@ -43,6 +47,7 @@ import type {
   GoogleAuthSession,
   ToastItem,
   UltronAction,
+  UltronNote,
   UltronSettings,
 } from '../types/ultron'
 
@@ -57,6 +62,8 @@ const WAKE_RESTART_DELAY_MS = 300
 export function useUltronEngine() {
   const [settings, setSettings] = useState<UltronSettings>(() => loadSettings())
   const [messages, setMessages] = useState<ChatMessage[]>(() => loadMessages())
+  const [notes, setNotes] = useState<UltronNote[]>(() => loadNotes())
+  const [replayingMessageId, setReplayingMessageId] = useState<string | null>(null)
   const [googleSession, setGoogleSession] = useState<GoogleAuthSession | null>(() =>
     loadGoogleSession(),
   )
@@ -75,11 +82,14 @@ export function useUltronEngine() {
   const stateRef = useRef<AssistantState>('IDLE')
   const settingsRef = useRef<UltronSettings>(settings)
   const messagesRef = useRef<ChatMessage[]>(messages)
+  const notesRef = useRef<UltronNote[]>(notes)
   const googleSessionRef = useRef<GoogleAuthSession | null>(googleSession)
   const commandRecRef = useRef<SpeechRecognitionInstance | null>(null)
   const commandSessionIdRef = useRef(0)
   const wakeRecRef = useRef<SpeechRecognitionInstance | null>(null)
   const wakeSessionIdRef = useRef(0)
+  const bargeInRecRef = useRef<SpeechRecognitionInstance | null>(null)
+  const bargeInSessionIdRef = useRef(0)
   const wakeRestartTimerRef = useRef<number | null>(null)
   const wakeHandoffTimerRef = useRef<number | null>(null)
   const wakePausedForTimerSpeechRef = useRef(false)
@@ -104,6 +114,11 @@ export function useUltronEngine() {
     settingsRef.current = settings
     saveSettings(settings)
   }, [settings])
+
+  useEffect(() => {
+    notesRef.current = notes
+    saveNotes(notes)
+  }, [notes])
 
   useEffect(() => {
     messagesRef.current = messages
@@ -251,6 +266,39 @@ export function useUltronEngine() {
     }
   }, [])
 
+  const stopBargeInListener = useCallback(() => {
+    bargeInSessionIdRef.current += 1
+    const rec = bargeInRecRef.current
+    if (rec) {
+      bargeInRecRef.current = null
+      rec.onstart = null
+      rec.onresult = null
+      rec.onerror = null
+      rec.onend = null
+      try {
+        rec.abort()
+      } catch {
+        try {
+          rec.stop()
+        } catch {
+          // Already stopped
+        }
+      }
+    }
+  }, [])
+
+  const playWakeChimeIfEnabled = useCallback(() => {
+    if (settingsRef.current.soundEffectsEnabled) {
+      sfxEngine.playWakeChime()
+    }
+  }, [])
+
+  const playConfirmChimeIfEnabled = useCallback(() => {
+    if (settingsRef.current.soundEffectsEnabled) {
+      sfxEngine.playConfirmChime()
+    }
+  }, [])
+
   const startTimer = useCallback(
     (minutes: number, label: string) => {
       const totalSeconds = Math.max(10, Math.round(minutes * 60))
@@ -264,6 +312,7 @@ export function useUltronEngine() {
         startedAt: Date.now(),
       }
       setTimers((prev) => [...prev.slice(-2), newTimer])
+      playConfirmChimeIfEnabled()
       pushToast({
         kind: 'success',
         title: `${label} Started`,
@@ -271,7 +320,7 @@ export function useUltronEngine() {
         durationMs: 3800,
       })
     },
-    [pushToast],
+    [playConfirmChimeIfEnabled, pushToast],
   )
 
   const executeAction = useCallback(
@@ -282,6 +331,7 @@ export function useUltronEngine() {
       }
 
       if (action.type === 'open_url') {
+        playConfirmChimeIfEnabled()
         let popupBlocked = false
         try {
           // Do not pass 'noopener' in windowFeatures because spec makes window.open return null
@@ -321,7 +371,157 @@ export function useUltronEngine() {
         }
       }
     },
-    [pushToast, startTimer],
+    [playConfirmChimeIfEnabled, pushToast, startTimer],
+  )
+
+  const runNoteAction = useCallback(
+    (
+      action: Extract<
+        UltronAction,
+        { type: 'note_add' | 'note_list' | 'note_complete' | 'note_delete' | 'note_clear' }
+      >,
+    ): { spokenText: string; resultData?: ActionResultData } => {
+      const current = notesRef.current
+
+      if (action.type === 'note_add') {
+        const newNote: UltronNote = {
+          id: makeId('note'),
+          text: action.text.trim(),
+          completed: false,
+          createdAt: Date.now(),
+        }
+        const updated = [newNote, ...current].slice(0, 120)
+        notesRef.current = updated
+        setNotes(updated)
+        playConfirmChimeIfEnabled()
+        pushToast({
+          kind: 'success',
+          title: 'Note Saved',
+          message: newNote.text,
+          durationMs: 3600,
+        })
+        return {
+          spokenText: `Done! Note save kar diya hai: ${newNote.text}.`,
+          resultData: { kind: 'notes', notes: [newNote] },
+        }
+      }
+
+      if (action.type === 'note_list') {
+        const filtered = current.filter((n) =>
+          action.filter === 'pending'
+            ? !n.completed
+            : action.filter === 'completed'
+              ? n.completed
+              : true,
+        )
+        if (filtered.length === 0) {
+          const msg =
+            action.filter === 'pending'
+              ? 'Aapke koi pending notes nahi hain. All clear!'
+              : action.filter === 'completed'
+                ? 'Abhi koi completed notes nahi hain.'
+                : 'Aapki notes list abhi khaali hai.'
+          return { spokenText: msg, resultData: { kind: 'notes', notes: [] } }
+        }
+        const spokenList = filtered
+          .slice(0, 4)
+          .map((n, i) => `${i + 1}: ${n.text}`)
+          .join('. ')
+        const more = filtered.length > 4 ? `. Plus ${filtered.length - 4} more in Notes.` : '.'
+        const heading =
+          action.filter === 'pending'
+            ? `Aapke ${filtered.length} pending note${filtered.length === 1 ? '' : 's'} hain.`
+            : action.filter === 'completed'
+              ? `Aapke ${filtered.length} completed note${filtered.length === 1 ? '' : 's'} hain.`
+              : `Aapke total ${filtered.length} note${filtered.length === 1 ? '' : 's'} hain.`
+        return {
+          spokenText: `${heading} ${spokenList}${more}`,
+          resultData: { kind: 'notes', notes: filtered },
+        }
+      }
+
+      if (action.type === 'note_complete' || action.type === 'note_delete') {
+        const pendingFirst = current.filter((n) => !n.completed)
+        let target: UltronNote | undefined
+        if (action.index !== undefined) {
+          const pool = action.type === 'note_complete' && pendingFirst.length > 0 ? pendingFirst : current
+          target = pool[action.index - 1]
+        }
+        if (!target && action.query) {
+          const q = action.query.toLowerCase()
+          target = current.find((n) => n.text.toLowerCase().includes(q))
+        }
+        if (!target) {
+          return { spokenText: 'Mujhe matching note nahi mila. Notes tab check kar lijiye.' }
+        }
+
+        if (action.type === 'note_complete') {
+          const updated = current.map((n) =>
+            n.id === target!.id ? { ...n, completed: true } : n,
+          )
+          notesRef.current = updated
+          setNotes(updated)
+          playConfirmChimeIfEnabled()
+          pushToast({
+            kind: 'success',
+            title: 'Note Completed',
+            message: target.text,
+            durationMs: 3600,
+          })
+          return {
+            spokenText: `Done! Marked as complete: ${target.text}.`,
+            resultData: { kind: 'notes', notes: [{ ...target, completed: true }] },
+          }
+        }
+
+        const updated = current.filter((n) => n.id !== target!.id)
+        notesRef.current = updated
+        setNotes(updated)
+        playConfirmChimeIfEnabled()
+        pushToast({
+          kind: 'info',
+          title: 'Note Deleted',
+          message: target.text,
+          durationMs: 3200,
+        })
+        return {
+          spokenText: `Note delete kar diya hai: ${target.text}.`,
+        }
+      }
+
+      // note_clear
+      if (action.filter === 'completed') {
+        const removed = current.filter((n) => n.completed).length
+        const updated = current.filter((n) => !n.completed)
+        notesRef.current = updated
+        setNotes(updated)
+        playConfirmChimeIfEnabled()
+        return {
+          spokenText:
+            removed > 0
+              ? `Cleared ${removed} completed note${removed === 1 ? '' : 's'}.`
+              : 'Koi completed notes clear karne ke liye nahi the.',
+        }
+      }
+
+      const removedAll = current.length
+      notesRef.current = []
+      setNotes([])
+      playConfirmChimeIfEnabled()
+      pushToast({
+        kind: 'success',
+        title: 'Notes Cleared',
+        message: `Removed ${removedAll} note${removedAll === 1 ? '' : 's'}.`,
+        durationMs: 3200,
+      })
+      return {
+        spokenText:
+          removedAll > 0
+            ? `Saare ${removedAll} notes clear kar diye hain.`
+            : 'Notes list pehle se hi khaali hai.',
+      }
+    },
+    [playConfirmChimeIfEnabled, pushToast],
   )
 
   const runGoogleAction = useCallback(
@@ -376,6 +576,7 @@ export function useUltronEngine() {
             description: action.description,
             location: action.location,
           })
+          playConfirmChimeIfEnabled()
           pushToast({
             kind: 'success',
             title: 'Calendar Event Created',
@@ -490,7 +691,7 @@ export function useUltronEngine() {
         return { spokenText: fallback }
       }
     },
-    [pushToast],
+    [playConfirmChimeIfEnabled, pushToast],
   )
 
   // Countdown tick loop + completion chime & voice alert
@@ -556,6 +757,18 @@ export function useUltronEngine() {
         return
       }
 
+      if (matchStopInterrupt(prompt) && stateRef.current === 'SPEAKING') {
+        stopBargeInListener()
+        ttsEngine.stop()
+        setReplayingMessageId(null)
+        setRetryStatus(null)
+        setLiveTranscript('')
+        stateRef.current = 'IDLE'
+        setAssistantState('IDLE')
+        scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
+        return
+      }
+
       const myTurnId = turnIdRef.current + 1
       turnIdRef.current = myTurnId
 
@@ -564,7 +777,9 @@ export function useUltronEngine() {
       requestAbortRef.current = abortController
 
       stopWakeListener()
+      stopBargeInListener()
       ttsEngine.stop()
+      setReplayingMessageId(null)
       setInlineError(null)
       setRetryStatus(null)
       setLiveTranscript(prompt)
@@ -633,6 +848,17 @@ export function useUltronEngine() {
             finalDisplayText = googleResult.spokenText
             finalSpeechText = googleResult.spokenText
             resultData = googleResult.resultData
+          } else if (
+            parsed.action.type === 'note_add' ||
+            parsed.action.type === 'note_list' ||
+            parsed.action.type === 'note_complete' ||
+            parsed.action.type === 'note_delete' ||
+            parsed.action.type === 'note_clear'
+          ) {
+            const noteResult = runNoteAction(parsed.action)
+            finalDisplayText = noteResult.spokenText
+            finalSpeechText = noteResult.spokenText
+            resultData = noteResult.resultData
           } else {
             executeAction(parsed.action)
           }
@@ -704,7 +930,7 @@ export function useUltronEngine() {
         }
       }
     },
-    [executeAction, pushToast, runGoogleAction, scheduleWakeRestart, stopWakeListener],
+    [executeAction, pushToast, runGoogleAction, runNoteAction, scheduleWakeRestart, stopBargeInListener, stopWakeListener],
   )
 
   const startCommandListener = useCallback(() => {
@@ -850,18 +1076,21 @@ export function useUltronEngine() {
     requestAbortRef.current?.abort()
     requestAbortRef.current = null
     stopCommandListener()
+    stopBargeInListener()
     ttsEngine.stop()
     wakePausedForTimerSpeechRef.current = false
     pendingTranscriptRef.current = ''
+    setReplayingMessageId(null)
     setRetryStatus(null)
     setLiveTranscript('')
     stateRef.current = 'IDLE'
     setAssistantState('IDLE')
     scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
-  }, [scheduleWakeRestart, stopCommandListener])
+  }, [scheduleWakeRestart, stopBargeInListener, stopCommandListener])
 
   const toggleListening = useCallback(() => {
     ttsEngine.unlockAudio()
+    sfxEngine.unlock()
     const current = stateRef.current
     if (current === 'LISTENING' || current === 'THINKING' || current === 'SPEAKING') {
       stopAll()
@@ -939,6 +1168,7 @@ export function useUltronEngine() {
           if (wake.matched) {
             stopWakeListener()
             setWakeStatus('paused')
+            playWakeChimeIfEnabled()
             if (wake.commandAfterWake.length >= 2) {
               void processUserPrompt(wake.commandAfterWake)
             } else {
@@ -1012,6 +1242,7 @@ export function useUltronEngine() {
       }
     }
   }, [
+    playWakeChimeIfEnabled,
     processUserPrompt,
     pushToast,
     scheduleWakeRestart,
@@ -1054,15 +1285,89 @@ export function useUltronEngine() {
     stopWakeListener,
   ])
 
+  // Voice "Stop" / "Chup" / "Quiet" interrupt listener while ULTRON is speaking
+  useEffect(() => {
+    if (assistantState !== 'SPEAKING' || !settings.wakeWordEnabled || !speechSupported) {
+      stopBargeInListener()
+      return
+    }
+
+    const Ctor = getSpeechRecognitionCtor()
+    if (!Ctor) return
+
+    let active = true
+    const startTimerId = window.setTimeout(() => {
+      if (!active || stateRef.current !== 'SPEAKING' || commandRecRef.current || wakeRecRef.current) {
+        return
+      }
+
+      stopBargeInListener()
+      const sessionId = bargeInSessionIdRef.current + 1
+      bargeInSessionIdRef.current = sessionId
+
+      const rec = new Ctor()
+      rec.continuous = true
+      rec.interimResults = true
+      rec.lang = LANGUAGE_LABELS[settingsRef.current.languageMode].speechLang
+      rec.maxAlternatives = 2
+      bargeInRecRef.current = rec
+
+      rec.onresult = (event) => {
+        if (sessionId !== bargeInSessionIdRef.current || stateRef.current !== 'SPEAKING') return
+        for (let i = event.resultIndex; i < event.results.length; i += 1) {
+          const phrase = event.results[i]?.[0]?.transcript ?? ''
+          if (matchStopInterrupt(phrase)) {
+            stopAll()
+            return
+          }
+        }
+      }
+
+      rec.onerror = () => {
+        if (bargeInRecRef.current === rec) {
+          bargeInRecRef.current = null
+        }
+      }
+
+      rec.onend = () => {
+        if (bargeInRecRef.current === rec) {
+          bargeInRecRef.current = null
+        }
+      }
+
+      try {
+        rec.start()
+      } catch {
+        if (bargeInRecRef.current === rec) {
+          bargeInRecRef.current = null
+        }
+      }
+    }, 260)
+
+    return () => {
+      active = false
+      window.clearTimeout(startTimerId)
+      stopBargeInListener()
+    }
+  }, [
+    assistantState,
+    settings.wakeWordEnabled,
+    settings.languageMode,
+    speechSupported,
+    stopAll,
+    stopBargeInListener,
+  ])
+
   // Clean up everything on unmount
   useEffect(() => {
     return () => {
       stopWakeListener()
       stopCommandListener()
+      stopBargeInListener()
       requestAbortRef.current?.abort()
       ttsEngine.stop()
     }
-  }, [stopCommandListener, stopWakeListener])
+  }, [stopBargeInListener, stopCommandListener, stopWakeListener])
 
   const updateSettings = useCallback((patch: Partial<UltronSettings>) => {
     setSettings((prev) => ({ ...prev, ...patch }))
@@ -1092,11 +1397,183 @@ export function useUltronEngine() {
   const submitTextCommand = useCallback(
     (text: string) => {
       ttsEngine.unlockAudio()
+      sfxEngine.unlock()
+      if (stateRef.current === 'SPEAKING' && matchStopInterrupt(text)) {
+        stopAll()
+        return
+      }
       stopCommandListener()
       void processUserPrompt(text)
     },
-    [processUserPrompt, stopCommandListener],
+    [processUserPrompt, stopAll, stopCommandListener],
   )
+
+  const replayMessage = useCallback(
+    async (messageId: string, text: string) => {
+      ttsEngine.unlockAudio()
+      sfxEngine.unlock()
+
+      // Clicking replay on the actively playing message stops it immediately
+      if (replayingMessageId === messageId && stateRef.current === 'SPEAKING') {
+        stopAll()
+        return
+      }
+
+      const myTurnId = turnIdRef.current + 1
+      turnIdRef.current = myTurnId
+      requestAbortRef.current?.abort()
+      requestAbortRef.current = null
+      stopCommandListener()
+      stopWakeListener()
+      ttsEngine.stop()
+
+      setReplayingMessageId(messageId)
+      stateRef.current = 'SPEAKING'
+      setAssistantState('SPEAKING')
+      setLiveTranscript('')
+
+      try {
+        await ttsEngine.speak({
+          text,
+          settings: settingsRef.current,
+          onFallbackNotice: (title, message) => {
+            pushToast({
+              kind: 'warning',
+              title,
+              message,
+              durationMs: 5200,
+            })
+          },
+        })
+      } finally {
+        if (myTurnId === turnIdRef.current) {
+          setReplayingMessageId(null)
+          stateRef.current = 'IDLE'
+          setAssistantState('IDLE')
+          scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
+        }
+      }
+    },
+    [
+      pushToast,
+      replayingMessageId,
+      scheduleWakeRestart,
+      stopAll,
+      stopCommandListener,
+      stopWakeListener,
+    ],
+  )
+
+  const addNote = useCallback(
+    (rawText: string) => {
+      const text = rawText.trim().slice(0, 220)
+      if (!text) return
+      sfxEngine.unlock()
+      const newNote: UltronNote = {
+        id: makeId('note'),
+        text,
+        completed: false,
+        createdAt: Date.now(),
+      }
+      setNotes((prev) => [newNote, ...prev].slice(0, 120))
+      playConfirmChimeIfEnabled()
+    },
+    [playConfirmChimeIfEnabled],
+  )
+
+  const toggleNote = useCallback(
+    (id: string) => {
+      sfxEngine.unlock()
+      setNotes((prev) =>
+        prev.map((n) => (n.id === id ? { ...n, completed: !n.completed } : n)),
+      )
+      playConfirmChimeIfEnabled()
+    },
+    [playConfirmChimeIfEnabled],
+  )
+
+  const deleteNote = useCallback((id: string) => {
+    setNotes((prev) => prev.filter((n) => n.id !== id))
+  }, [])
+
+  const clearNotes = useCallback(
+    (filter: 'all' | 'completed' = 'all') => {
+      setNotes((prev) => (filter === 'completed' ? prev.filter((n) => !n.completed) : []))
+      playConfirmChimeIfEnabled()
+      pushToast({
+        kind: 'success',
+        title: filter === 'completed' ? 'Completed Notes Cleared' : 'All Notes Cleared',
+        durationMs: 2800,
+      })
+    },
+    [playConfirmChimeIfEnabled, pushToast],
+  )
+
+  const quickOpenYouTube = useCallback(() => {
+    sfxEngine.unlock()
+    executeAction({
+      type: 'open_url',
+      url: 'https://www.youtube.com',
+      label: 'YouTube',
+    })
+  }, [executeAction])
+
+  const quickStartPomodoro = useCallback(() => {
+    sfxEngine.unlock()
+    startTimer(25, 'Pomodoro Timer')
+  }, [startTimer])
+
+  const quickCheckUnreadEmails = useCallback(async () => {
+    ttsEngine.unlockAudio()
+    sfxEngine.unlock()
+    const myTurnId = turnIdRef.current + 1
+    turnIdRef.current = myTurnId
+    stopWakeListener()
+    stopCommandListener()
+    ttsEngine.stop()
+    setInlineError(null)
+    setLiveTranscript('Checking unread emails...')
+    stateRef.current = 'THINKING'
+    setAssistantState('THINKING')
+
+    try {
+      const googleResult = await runGoogleAction({
+        type: 'gmail_list',
+        unreadOnly: true,
+        maxResults: 5,
+      })
+      if (myTurnId !== turnIdRef.current) return
+
+      const modelMessage: ChatMessage = {
+        id: makeId('msg-m'),
+        role: 'model',
+        text: googleResult.spokenText,
+        timestamp: Date.now(),
+        action: { type: 'gmail_list', unreadOnly: true, maxResults: 5 },
+        resultData: googleResult.resultData,
+      }
+      setMessages((prev) => [...prev, modelMessage].slice(-MAX_STORED_MESSAGES))
+
+      stateRef.current = 'SPEAKING'
+      setAssistantState('SPEAKING')
+      setLiveTranscript('')
+
+      await ttsEngine.speak({
+        text: googleResult.spokenText,
+        settings: settingsRef.current,
+        onFallbackNotice: (title, message) => {
+          pushToast({ kind: 'warning', title, message, durationMs: 5200 })
+        },
+      })
+    } finally {
+      if (myTurnId === turnIdRef.current) {
+        stateRef.current = 'IDLE'
+        setAssistantState('IDLE')
+        setLiveTranscript('')
+        scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
+      }
+    }
+  }, [pushToast, runGoogleAction, scheduleWakeRestart, stopCommandListener, stopWakeListener])
 
   const toggleTimerPause = useCallback((id: string) => {
     setTimers((prev) =>
@@ -1157,6 +1634,8 @@ export function useUltronEngine() {
   return {
     settings,
     messages,
+    notes,
+    replayingMessageId,
     googleSession: isSessionValid(googleSession) ? googleSession : null,
     googleAuthLoading,
     googleAuthError,
@@ -1171,11 +1650,20 @@ export function useUltronEngine() {
     toggleListening,
     stopAll,
     submitTextCommand,
+    replayMessage,
+    addNote,
+    toggleNote,
+    deleteNote,
+    clearNotes,
+    quickOpenYouTube,
+    quickStartPomodoro,
+    quickCheckUnreadEmails,
     updateSettings,
     resetSystemPrompt,
     handleClearMemory,
     connectGoogle,
     disconnectGoogle,
+    pushToast,
     dismissToast,
     clearInlineError,
     toggleTimerPause,

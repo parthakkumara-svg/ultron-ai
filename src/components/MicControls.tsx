@@ -10,6 +10,7 @@ interface MicControlsProps {
   inlineError: string | null
   wakeStatus: WakeStatus
   hasGeminiKey: boolean
+  shortcuts?: React.ReactNode
   onToggleMic: () => void
   onDismissError: () => void
   onOpenSettings: () => void
@@ -29,6 +30,7 @@ export const MicControls: React.FC<MicControlsProps> = ({
   inlineError,
   wakeStatus,
   hasGeminiKey,
+  shortcuts,
   onToggleMic,
   onDismissError,
   onOpenSettings,
@@ -38,7 +40,7 @@ export const MicControls: React.FC<MicControlsProps> = ({
   const isRetrying = state === 'THINKING' && Boolean(retryStatus)
 
   return (
-    <div className="relative z-10 flex w-full max-w-md flex-col items-center px-5 text-center">
+    <div className="relative z-10 flex w-full max-w-lg flex-col items-center px-4 text-center">
       {/* Crisp minimal status text directly beneath the orb */}
       <p
         id="ultron-status-label"
@@ -55,8 +57,11 @@ export const MicControls: React.FC<MicControlsProps> = ({
         {isRetrying ? 'RETRYING...' : STATUS_LABEL[state]}
       </p>
 
-      {/* Sleek mic toggle button below the status text */}
-      <div className="mt-6 flex items-center justify-center">
+      {/* Compact Quick Shortcuts pill bar above the mic button */}
+      {shortcuts && <div className="mt-5 w-full flex justify-center">{shortcuts}</div>}
+
+      {/* Sleek mic toggle button below shortcuts */}
+      <div className={`${shortcuts ? 'mt-4' : 'mt-6'} flex items-center justify-center`}>
         <button
           type="button"
           id="ultron-mic-btn"

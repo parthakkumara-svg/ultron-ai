@@ -1,7 +1,8 @@
 import { useCallback, useState } from 'react'
-import { MemoryDrawer } from './components/MemoryDrawer'
+import { MemoryDrawer, type SideDrawerTab } from './components/MemoryDrawer'
 import { MicControls } from './components/MicControls'
 import { PerspectiveGrid } from './components/PerspectiveGrid'
+import { QuickShortcuts } from './components/QuickShortcuts'
 import { SettingsDrawer } from './components/SettingsDrawer'
 import { TimerWidget } from './components/TimerWidget'
 import { ToastContainer } from './components/ToastContainer'
@@ -13,8 +14,10 @@ import { useUltronEngine } from './hooks/useUltronEngine'
 export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [memoryOpen, setMemoryOpen] = useState(false)
+  const [drawerTab, setDrawerTab] = useState<SideDrawerTab>('memory')
 
   const engine = useUltronEngine()
+  const pendingNotesCount = engine.notes.filter((n) => !n.completed).length
 
   const handleToggleSettings = useCallback(() => {
     setMemoryOpen(false)
@@ -23,10 +26,30 @@ export function App() {
 
   const handleToggleMemory = useCallback(() => {
     setSettingsOpen(false)
+    setDrawerTab('memory')
     setMemoryOpen((prev) => !prev)
   }, [])
 
+  const handleOpenNotes = useCallback(() => {
+    setSettingsOpen(false)
+    setDrawerTab('notes')
+    setMemoryOpen(true)
+  }, [])
+
+  const handleNotifyCopied = useCallback(() => {
+    engine.pushToast({
+      kind: 'success',
+      title: 'Copied to Clipboard',
+      durationMs: 1800,
+    })
+  }, [engine])
+
   const handleEscape = useCallback(() => {
+    // Always prioritize instantly stopping active TTS playback when pressing Esc
+    if (engine.assistantState === 'SPEAKING') {
+      engine.stopAll()
+      return
+    }
     if (settingsOpen || memoryOpen) {
       setSettingsOpen(false)
       setMemoryOpen(false)
@@ -72,7 +95,7 @@ export function App() {
       <main className="relative z-10 flex flex-1 flex-col items-center justify-center px-4 pb-8 pt-12">
         <UltronOrb state={engine.assistantState} onClick={engine.toggleListening} />
 
-        <div className="mt-2 sm:mt-4 w-full flex justify-center">
+        <div className="mt-2 flex w-full justify-center sm:mt-4">
           <MicControls
             state={engine.assistantState}
             liveTranscript={engine.liveTranscript}
@@ -80,6 +103,15 @@ export function App() {
             inlineError={engine.inlineError}
             wakeStatus={engine.wakeStatus}
             hasGeminiKey={hasGeminiKey}
+            shortcuts={
+              <QuickShortcuts
+                pendingNotesCount={pendingNotesCount}
+                onYouTube={engine.quickOpenYouTube}
+                onTimer25m={engine.quickStartPomodoro}
+                onUnreadEmails={() => void engine.quickCheckUnreadEmails()}
+                onOpenNotes={handleOpenNotes}
+              />
+            }
             onToggleMic={engine.toggleListening}
             onDismissError={engine.clearInlineError}
             onOpenSettings={handleToggleSettings}
@@ -87,14 +119,24 @@ export function App() {
         </div>
       </main>
 
-      {/* Collapsible right-side conversation memory drawer */}
+      {/* Collapsible right-side Memory & Smart Notes drawer */}
       <MemoryDrawer
         open={memoryOpen}
+        activeTab={drawerTab}
+        onTabChange={setDrawerTab}
         messages={engine.messages}
+        notes={engine.notes}
+        replayingMessageId={engine.replayingMessageId}
         assistantState={engine.assistantState}
         onClose={() => setMemoryOpen(false)}
         onSendText={engine.submitTextCommand}
         onClearMemory={engine.handleClearMemory}
+        onReplayMessage={engine.replayMessage}
+        onNotifyCopied={handleNotifyCopied}
+        onAddNote={engine.addNote}
+        onToggleNote={engine.toggleNote}
+        onDeleteNote={engine.deleteNote}
+        onClearNotes={engine.clearNotes}
       />
 
       {/* Sliding Settings Gear drawer */}

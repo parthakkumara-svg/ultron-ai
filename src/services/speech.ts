@@ -105,3 +105,16 @@ export function matchWakeWord(transcript: string): WakeMatchResult {
 
   return { matched: false, commandAfterWake: '' }
 }
+
+const STOP_INTERRUPT_PATTERN =
+  /^(?:(?:hey|hay|ok|okay)\s+)?(?:ultron|altron|oltron)?[,.!\s]*(?:stop|chup|quiet|ruko|bas|shut\s*up|be\s*quiet|stop\s+speaking|chup\s+ho\s*jao|chup\s+karo|bas\s+karo|shant)[.!?]*$/i
+
+/**
+ * Matches short standalone interrupt commands ("Stop", "Chup", "Quiet", etc.)
+ * so TTS can be silenced immediately without triggering a Gemini call.
+ */
+export function matchStopInterrupt(transcript: string): boolean {
+  const clean = transcript.trim()
+  if (!clean || clean.length > 40) return false
+  return STOP_INTERRUPT_PATTERN.test(clean)
+}

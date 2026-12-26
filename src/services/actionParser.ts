@@ -180,6 +180,52 @@ function validateActionPayload(raw: unknown): UltronAction | null {
     }
   }
 
+  if (actionType === 'note_add') {
+    if (typeof record.text !== 'string' || !record.text.trim()) return null
+    return {
+      type: 'note_add',
+      text: record.text.trim().slice(0, 220),
+    }
+  }
+
+  if (actionType === 'note_list') {
+    const rawFilter = typeof record.filter === 'string' ? record.filter.toLowerCase().trim() : 'pending'
+    const filter =
+      rawFilter === 'completed' || rawFilter === 'all' ? rawFilter : 'pending'
+    return {
+      type: 'note_list',
+      filter,
+    }
+  }
+
+  if (actionType === 'note_complete' || actionType === 'note_delete') {
+    const rawIdx =
+      typeof record.index === 'number'
+        ? record.index
+        : typeof record.index === 'string'
+          ? Number.parseInt(record.index, 10)
+          : Number.NaN
+    const index = Number.isFinite(rawIdx) && rawIdx >= 1 ? Math.floor(rawIdx) : undefined
+    const query =
+      typeof record.query === 'string' && record.query.trim()
+        ? record.query.trim().slice(0, 100)
+        : undefined
+    if (index === undefined && !query) return null
+    return {
+      type: actionType,
+      index,
+      query,
+    }
+  }
+
+  if (actionType === 'note_clear') {
+    const rawFilter = typeof record.filter === 'string' ? record.filter.toLowerCase().trim() : 'all'
+    return {
+      type: 'note_clear',
+      filter: rawFilter === 'completed' ? 'completed' : 'all',
+    }
+  }
+
   return null
 }
 
@@ -366,6 +412,21 @@ export function parseGeminiResponse(rawText: string, userPrompt = ''): ParsedGem
         fallbackText = extractedAction.unreadOnly
           ? 'Checking your unread Gmail messages.'
           : 'Checking your latest Gmail message.'
+        break
+      case 'note_add':
+        fallbackText = `Saved note: ${extractedAction.text}.`
+        break
+      case 'note_list':
+        fallbackText = 'Checking your notes.'
+        break
+      case 'note_complete':
+        fallbackText = 'Updating your note.'
+        break
+      case 'note_delete':
+        fallbackText = 'Deleting note.'
+        break
+      case 'note_clear':
+        fallbackText = 'Clearing notes.'
         break
     }
   }

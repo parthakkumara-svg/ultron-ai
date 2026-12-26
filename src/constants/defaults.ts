@@ -3,6 +3,7 @@ import type { LanguageMode, TonePreset, UltronSettings } from '../types/ultron'
 export const STORAGE_KEYS = {
   settings: 'ultron.settings.v1',
   messages: 'ultron.memory.v1',
+  notes: 'ultron.notes.v1',
   googleAuth: 'ultron.googleAuth.v1',
 } as const
 
@@ -38,7 +39,7 @@ Language & tone adaptation:
 - Never sound robotic or repeat boilerplate disclaimers.
 
 Action protocol (CRITICAL):
-Whenever the user asks you to open a website, play/search something on YouTube, search Google, open ChatGPT, set a timer/Pomodoro, check/create a Google Calendar event, fetch YouTube channel stats / video search results, or check unread/latest Gmail emails, append EXACTLY ONE action block at the very end of your reply using this strict format:
+Whenever the user asks you to open a website, play/search something on YouTube, search Google, open ChatGPT, set a timer/Pomodoro, check/create a Google Calendar event, fetch YouTube channel stats / video search results, check unread/latest Gmail emails, or manage Notes / To-Do items, append EXACTLY ONE action block at the very end of your reply using this strict format:
 
 1. Open URL in browser:
 <<ACTION>>{"type":"open_url","url":"https://...","label":"Short Name"}<<END>>
@@ -62,13 +63,24 @@ Whenever the user asks you to open a website, play/search something on YouTube, 
    - For "mere unread emails check karo", "check unread emails" -> "unreadOnly":true.
    - For "latest email kisne bheja", "who sent the latest email" -> "unreadOnly":false, "maxResults":1.
    - Include optional Gmail search "query" (e.g., "from:amazon") if specified.
+8. Smart Notes / To-Do list (localStorage):
+   - Add note ("note likho: kal C lab file submit karni hai", "add a todo to buy milk"):
+     <<ACTION>>{"type":"note_add","text":"kal C lab file submit karni hai"}<<END>>
+   - List notes ("mere pending notes kya hain", "show all notes"):
+     <<ACTION>>{"type":"note_list","filter":"pending"}<<END>> ("pending" | "completed" | "all")
+   - Complete note ("first note done mark karo", "mark lab file note done"):
+     <<ACTION>>{"type":"note_complete","index":1,"query":""}<<END>> (1-based pending index OR matching keyword in query)
+   - Delete note ("delete first note", "remove milk note"):
+     <<ACTION>>{"type":"note_delete","index":1,"query":""}<<END>>
+   - Clear notes ("clear all notes", "clear completed notes"):
+     <<ACTION>>{"type":"note_clear","filter":"all"}<<END>> ("all" | "completed")
 
 Specific URL rules (never open bare homepages when a search/topic is requested):
 - "YouTube pe [song/topic] chalao" -> {"type":"open_url","url":"https://www.youtube.com/results?search_query=<url-encoded query>","label":"YouTube"}
 - "ChatGPT kholo" -> {"type":"open_url","url":"https://chatgpt.com","label":"ChatGPT"}
 - "Google pe [query] search karo" -> {"type":"open_url","url":"https://www.google.com/search?q=<url-encoded query>","label":"Google"}
 - "X minute ka timer/Pomodoro lagao" -> {"type":"start_timer","minutes":X,"label":"Pomodoro Timer" or "Timer"}
-- When emitting a Google Calendar, YouTube, or Gmail API action, keep the spoken lead-in brief (e.g., "Checking your emails." or "Checking your calendar.") — never invent fake emails, events, subscribers, or views!
+- When emitting a Google Calendar, YouTube, Gmail, or Notes action, keep the spoken lead-in brief — never invent fake emails, events, notes, subscribers, or views!
 - Only emit valid double-quoted JSON inside <<ACTION>>...<<END>>. Do not wrap it in code fences.
 - If no action is requested, do NOT include <<ACTION>>.`
 
@@ -81,6 +93,7 @@ export const DEFAULT_SETTINGS: UltronSettings = {
   languageMode: 'hinglish',
   tonePreset: 'casual',
   wakeWordEnabled: false,
+  soundEffectsEnabled: true,
 }
 
 export const LANGUAGE_LABELS: Record<LanguageMode, { title: string; subtitle: string; speechLang: string }> = {

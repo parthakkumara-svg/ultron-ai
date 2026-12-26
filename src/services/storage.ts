@@ -1,5 +1,5 @@
 import { DEFAULT_SETTINGS, MAX_STORED_MESSAGES, STORAGE_KEYS } from '../constants/defaults'
-import type { ChatMessage, GoogleAuthSession, UltronSettings } from '../types/ultron'
+import type { ChatMessage, GoogleAuthSession, UltronNote, UltronSettings } from '../types/ultron'
 
 function isValidLanguageMode(value: unknown): value is UltronSettings['languageMode'] {
   return value === 'hinglish' || value === 'english' || value === 'hindi'
@@ -34,6 +34,10 @@ export function loadSettings(): UltronSettings {
         ? parsed.tonePreset
         : DEFAULT_SETTINGS.tonePreset,
       wakeWordEnabled: Boolean(parsed.wakeWordEnabled),
+      soundEffectsEnabled:
+        typeof parsed.soundEffectsEnabled === 'boolean'
+          ? parsed.soundEffectsEnabled
+          : DEFAULT_SETTINGS.soundEffectsEnabled,
     }
   } catch {
     return { ...DEFAULT_SETTINGS }
@@ -125,6 +129,35 @@ export function saveMessages(messages: ChatMessage[]): void {
 export function clearMessages(): void {
   try {
     window.localStorage.removeItem(STORAGE_KEYS.messages)
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadNotes(): UltronNote[] {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEYS.notes)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed
+      .filter(
+        (item): item is UltronNote =>
+          Boolean(item) &&
+          typeof item.id === 'string' &&
+          typeof item.text === 'string' &&
+          typeof item.completed === 'boolean' &&
+          typeof item.createdAt === 'number',
+      )
+      .slice(0, 120)
+  } catch {
+    return []
+  }
+}
+
+export function saveNotes(notes: UltronNote[]): void {
+  try {
+    window.localStorage.setItem(STORAGE_KEYS.notes, JSON.stringify(notes.slice(0, 120)))
   } catch {
     // Ignore storage errors
   }

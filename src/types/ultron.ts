@@ -13,6 +13,14 @@ export interface UltronSettings {
   languageMode: LanguageMode
   tonePreset: TonePreset
   wakeWordEnabled: boolean
+  soundEffectsEnabled: boolean
+}
+
+export interface UltronNote {
+  id: string
+  text: string
+  completed: boolean
+  createdAt: number
 }
 
 export interface GoogleAuthSession {
@@ -71,11 +79,13 @@ export interface ActionResultData {
     | 'youtube_channel'
     | 'youtube_search'
     | 'gmail_messages'
+    | 'notes'
   events?: GoogleCalendarEventItem[]
   createdEvent?: GoogleCalendarEventItem
   channel?: YouTubeChannelStats
   videos?: YouTubeVideoResult[]
   emails?: GmailMessageItem[]
+  notes?: UltronNote[]
 }
 
 export type UltronAction =
@@ -117,6 +127,28 @@ export type UltronAction =
       unreadOnly: boolean
       maxResults: number
       query?: string
+    }
+  | {
+      type: 'note_add'
+      text: string
+    }
+  | {
+      type: 'note_list'
+      filter: 'pending' | 'completed' | 'all'
+    }
+  | {
+      type: 'note_complete'
+      index?: number
+      query?: string
+    }
+  | {
+      type: 'note_delete'
+      index?: number
+      query?: string
+    }
+  | {
+      type: 'note_clear'
+      filter: 'all' | 'completed'
     }
 
 export interface ChatMessage {

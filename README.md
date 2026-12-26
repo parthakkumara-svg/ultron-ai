@@ -17,6 +17,11 @@ A futuristic, crimson-obsidian AI voice assistant web application built with **R
   - Smart actions: YouTube search/play, ChatGPT, Google search, and floating countdown/Pomodoro timers with audio + voice alerts.
   - **Google OAuth (Calendar, YouTube Data API v3 & Gmail API)**: Enter your Google OAuth Client ID in Settings (`localStorage`), sign in via same-tab OAuth 2.0 redirect (no pop-ups), read/create Google Calendar events, query YouTube channel stats or video search results, and check unread/latest Gmail messages by voice.
   - Graceful sticky pop-up blocker fallback button (`Open [label]`) whenever the browser blocks automatic new tabs.
+  - **Instant "Stop Speaking" Interrupt**: Stop ElevenLabs/browser TTS immediately via `Esc`, tapping the orb, or saying `"Stop"` / `"Chup"` / `"Quiet"`.
+  - **Persistent Smart Notes / To-Do List**: Toggleable `Notes` tab inside the side drawer (`localStorage`), manageable by voice (`note likho`, `pending notes`, `first note done`) or manual checkboxes/delete.
+  - **Web Audio Sci-Fi SFX**: Subtle synthesized wake-word and action confirmation chimes with an ON/OFF toggle in Settings.
+  - **Memory Copy & Click-to-Replay**: Copy or replay any ULTRON reply directly from the Memory drawer.
+  - **Quick Shortcuts Pill Bar**: One-tap `YouTube`, `Timer 25m`, `Unread Emails`, and `Notes` pills above the mic button.
 - **ElevenLabs Multilingual TTS**:
   - Uses `/v1/text-to-speech/{voice_id}` with `eleven_multilingual_v2`.
   - Strips markdown, emojis, code, and action tags prior to synthesis.

@@ -56,12 +56,15 @@ function makeId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
 }
 
+type OpenTabStatus = 'window_open' | 'anchor_fallback' | 'blocked'
+
 /**
- * Opens a URL in a new tab without passing 'noopener,noreferrer' in windowFeatures,
- * because modern browsers intentionally return null when noopener is set (causing false
- * "Pop-up Blocked" warnings). Severs win.opener manually instead when a window handle is returned.
+ * Opens a URL in a new tab using window.open(url, '_blank') directly inside the caller's
+ * synchronous stack (omitting 'noopener,noreferrer' in windowFeatures so modern browsers
+ * return a real Window handle instead of null). Severs win.opener manually for security.
+ * If window.open returns null or throws, falls back to clicking a temporary <a> element.
  */
-function openUrlInNewTab(url: string): boolean {
+function openUrlInNewTab(url: string): OpenTabStatus {
   try {
     const win = window.open(url, '_blank')
     if (win) {
@@ -70,11 +73,27 @@ function openUrlInNewTab(url: string): boolean {
       } catch {
         // Ignore cross-origin opener restriction
       }
-      return true
+      console.info('[ULTRON Open] Opened via window.open:', url)
+      return 'window_open'
     }
-    return false
-  } catch {
-    return false
+  } catch (err) {
+    console.warn('[ULTRON Open] window.open threw, trying anchor fallback:', err)
+  }
+
+  try {
+    const link = document.createElement('a')
+    link.href = url
+    link.target = '_blank'
+    link.rel = 'noopener noreferrer'
+    link.style.display = 'none'
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    console.info('[ULTRON Open] Dispatched temporary anchor click fallback:', url)
+    return 'anchor_fallback'
+  } catch (err) {
+    console.warn('[ULTRON Open] Anchor fallback failed:', err)
+    return 'blocked'
   }
 }
 
@@ -350,7 +369,7 @@ export function useUltronEngine() {
   const executeAction = useCallback(
     (
       action: UltronAction,
-      options?: { openedResult?: boolean },
+      options?: { openStatus?: OpenTabStatus; isUserGesture?: boolean },
     ) => {
       if (action.type === 'start_timer') {
         startTimer(action.minutes, action.label)
@@ -358,19 +377,10 @@ export function useUltronEngine() {
       }
 
       if (action.type === 'open_url') {
-        const opened = options?.openedResult ?? openUrlInNewTab(action.url)
+        const status = options?.openStatus ?? openUrlInNewTab(action.url)
         playConfirmChimeIfEnabled()
 
-        if (!opened) {
-          pushToast({
-            kind: 'action',
-            title: 'Pop-up Blocked',
-            message: `Your browser blocked opening ${action.label} automatically. Tap the button below to open it.`,
-            actionLabel: `Open ${action.label}`,
-            actionUrl: action.url,
-            durationMs: 0,
-          })
-        } else {
+        if (status === 'window_open') {
           pushToast({
             kind: 'info',
             title: `Opened ${action.label}`,
@@ -379,7 +389,29 @@ export function useUltronEngine() {
             actionUrl: action.url,
             durationMs: 6500,
           })
+          return
         }
+
+        if (status === 'anchor_fallback' && options?.isUserGesture) {
+          pushToast({
+            kind: 'info',
+            title: `Opening ${action.label}`,
+            message: `If the tab did not open automatically, click below.`,
+            actionLabel: `Open ${action.label}`,
+            actionUrl: action.url,
+            durationMs: 12000,
+          })
+          return
+        }
+
+        pushToast({
+          kind: 'action',
+          title: 'Pop-up Blocked',
+          message: `Your browser blocked opening ${action.label} automatically. Tap the button below to open it.`,
+          actionLabel: `Open ${action.label}`,
+          actionUrl: action.url,
+          durationMs: 0,
+        })
       }
     },
     [playConfirmChimeIfEnabled, pushToast, startTimer],
@@ -767,7 +799,11 @@ export function useUltronEngine() {
   const processUserPrompt = useCallback(
     async (
       rawInput: string,
-      preMatched?: { intent: LocalSiteIntent; openedResult: boolean },
+      preMatched?: {
+        intent: LocalSiteIntent
+        openStatus: OpenTabStatus
+        isUserGesture: boolean
+      },
     ) => {
       const prompt = rawInput.trim()
       if (!prompt) {
@@ -807,11 +843,14 @@ export function useUltronEngine() {
       setRetryStatus(null)
 
       // Fast-path universal site opener & in-site search (bypasses Gemini API latency completely).
-      // When submitted via form/button, window.open() already ran synchronously at line 1 of submitTextCommand.
+      // When submitted via form/button, openUrlInNewTab() already ran synchronously inside submitTextCommand.
       const localSite =
         preMatched?.intent ?? matchLocalSiteIntent(prompt, settingsRef.current.languageMode)
       if (localSite) {
-        executeAction(localSite.action, { openedResult: preMatched?.openedResult })
+        executeAction(localSite.action, {
+          openStatus: preMatched?.openStatus,
+          isUserGesture: preMatched?.isUserGesture,
+        })
 
         const userMessage: ChatMessage = {
           id: makeId('msg-u'),
@@ -1480,15 +1519,20 @@ export function useUltronEngine() {
         return
       }
 
-      // Match standalone site names/domains/searches and call window.open(url, '_blank') synchronously
-      // inside the submit handler BEFORE any state update, audio unlock, await, or API call.
+      // Match standalone site names/domains/searches and open synchronously inside the
+      // form submit / button click call stack BEFORE any state update, unlock, await, or API call.
       const localSite = matchLocalSiteIntent(text, settingsRef.current.languageMode)
-      const openedResult = localSite ? openUrlInNewTab(localSite.action.url) : false
+      const openStatus: OpenTabStatus = localSite
+        ? openUrlInNewTab(localSite.action.url)
+        : 'blocked'
 
       ttsEngine.unlockAudio()
       sfxEngine.unlock()
       stopCommandListener()
-      void processUserPrompt(text, localSite ? { intent: localSite, openedResult } : undefined)
+      void processUserPrompt(
+        text,
+        localSite ? { intent: localSite, openStatus, isUserGesture: true } : undefined,
+      )
     },
     [processUserPrompt, stopAll, stopCommandListener],
   )
@@ -1683,11 +1727,14 @@ export function useUltronEngine() {
   )
 
   const quickOpenYouTube = useCallback(() => {
-    executeAction({
-      type: 'open_url',
-      url: 'https://www.youtube.com',
-      label: 'YouTube',
-    })
+    executeAction(
+      {
+        type: 'open_url',
+        url: 'https://www.youtube.com',
+        label: 'YouTube',
+      },
+      { isUserGesture: true },
+    )
     sfxEngine.unlock()
   }, [executeAction])
 

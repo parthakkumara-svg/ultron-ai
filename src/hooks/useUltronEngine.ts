@@ -18,7 +18,7 @@ import {
 } from '../services/googleAuth'
 import { createCalendarEvent, listUpcomingCalendarEvents } from '../services/googleCalendar'
 import { sfxEngine } from '../services/sfx'
-import { matchLocalSiteIntent } from '../services/siteOpener'
+import { matchLocalSiteIntent, type LocalSiteIntent } from '../services/siteOpener'
 import {
   getSpeechRecognitionCtor,
   isSpeechRecognitionSupported,
@@ -326,18 +326,55 @@ export function useUltronEngine() {
   )
 
   const executeAction = useCallback(
-    (action: UltronAction) => {
+    (
+      action: UltronAction,
+      options?: { fromUserGesture?: boolean; alreadyOpened?: boolean },
+    ) => {
       if (action.type === 'start_timer') {
         startTimer(action.minutes, action.label)
         return
       }
 
       if (action.type === 'open_url') {
+        if (options?.alreadyOpened) {
+          playConfirmChimeIfEnabled()
+          pushToast({
+            kind: 'info',
+            title: `Opened ${action.label}`,
+            message: action.url,
+            actionLabel: `Open ${action.label} again`,
+            actionUrl: action.url,
+            durationMs: 6500,
+          })
+          return
+        }
+
+        if (options?.fromUserGesture) {
+          let openThrew = false
+          try {
+            window.open(action.url, '_blank', 'noopener,noreferrer')
+          } catch {
+            openThrew = true
+          }
+          playConfirmChimeIfEnabled()
+          pushToast({
+            kind: openThrew ? 'action' : 'info',
+            title: openThrew ? 'Pop-up Blocked' : `Opened ${action.label}`,
+            message: openThrew
+              ? `Your browser blocked opening ${action.label} automatically. Tap the button below to open it.`
+              : action.url,
+            actionLabel: openThrew ? `Open ${action.label}` : `Open ${action.label} again`,
+            actionUrl: action.url,
+            durationMs: openThrew ? 0 : 6500,
+          })
+          return
+        }
+
         playConfirmChimeIfEnabled()
         let popupBlocked = false
         try {
-          // Do not pass 'noopener' in windowFeatures because spec makes window.open return null
-          // even when the tab actually opened. Sever opener manually instead.
+          // For non-gesture calls (hands-free voice / async AI), omit 'noopener' in windowFeatures
+          // so we can reliably detect Chrome's pop-up blocker and sever opener manually.
           const opened = window.open(action.url, '_blank')
           if (opened && !opened.closed) {
             try {
@@ -756,7 +793,10 @@ export function useUltronEngine() {
   }, [timers, pushToast, scheduleWakeRestart, stopWakeListener])
 
   const processUserPrompt = useCallback(
-    async (rawInput: string) => {
+    async (
+      rawInput: string,
+      preMatched?: { intent: LocalSiteIntent; alreadyOpened: boolean },
+    ) => {
       const prompt = rawInput.trim()
       if (!prompt) {
         setRetryStatus(null)
@@ -794,11 +834,12 @@ export function useUltronEngine() {
       setInlineError(null)
       setRetryStatus(null)
 
-      // Fast-path universal site opener & in-site search synchronously inside user gesture
-      // (avoids pop-up blocks for typed commands and bypasses Gemini API latency completely)
-      const localSite = matchLocalSiteIntent(prompt, settingsRef.current.languageMode)
+      // Fast-path universal site opener & in-site search (bypasses Gemini API latency completely).
+      // When submitted via form/button, window.open() already ran synchronously at line 1 of submitTextCommand.
+      const localSite =
+        preMatched?.intent ?? matchLocalSiteIntent(prompt, settingsRef.current.languageMode)
       if (localSite) {
-        executeAction(localSite.action)
+        executeAction(localSite.action, { alreadyOpened: preMatched?.alreadyOpened })
 
         const userMessage: ChatMessage = {
           id: makeId('msg-u'),
@@ -1462,14 +1503,28 @@ export function useUltronEngine() {
 
   const submitTextCommand = useCallback(
     (text: string) => {
-      ttsEngine.unlockAudio()
-      sfxEngine.unlock()
       if (stateRef.current === 'SPEAKING' && matchStopInterrupt(text)) {
         stopAll()
         return
       }
+
+      // Open matched sites/searches synchronously inside the form submit / click handler
+      // BEFORE any state update, audio unlock, await, or API call so Chrome never blocks the tab.
+      const localSite = matchLocalSiteIntent(text, settingsRef.current.languageMode)
+      let alreadyOpened = false
+      if (localSite) {
+        try {
+          window.open(localSite.action.url, '_blank', 'noopener,noreferrer')
+          alreadyOpened = true
+        } catch {
+          alreadyOpened = false
+        }
+      }
+
+      ttsEngine.unlockAudio()
+      sfxEngine.unlock()
       stopCommandListener()
-      void processUserPrompt(text)
+      void processUserPrompt(text, localSite ? { intent: localSite, alreadyOpened } : undefined)
     },
     [processUserPrompt, stopAll, stopCommandListener],
   )
@@ -1664,12 +1719,15 @@ export function useUltronEngine() {
   )
 
   const quickOpenYouTube = useCallback(() => {
+    executeAction(
+      {
+        type: 'open_url',
+        url: 'https://www.youtube.com',
+        label: 'YouTube',
+      },
+      { fromUserGesture: true },
+    )
     sfxEngine.unlock()
-    executeAction({
-      type: 'open_url',
-      url: 'https://www.youtube.com',
-      label: 'YouTube',
-    })
   }, [executeAction])
 
   const quickStartPomodoro = useCallback(() => {

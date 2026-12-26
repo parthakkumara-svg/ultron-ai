@@ -562,11 +562,38 @@ export function matchLocalSiteIntent(
   const searchIntent = tryMatchInSiteSearch(prompt, languageMode)
   if (searchIntent) return searchIntent
 
-  // 2. Extract target from open/kholo/chalao/go to phrases
+  // 2. Match standalone bare domains (e.g., "github.com") or popular site names (e.g., "Instagram", "YouTube")
+  //    without requiring "kholo" / "open" verbs, so typed/clicked opens stay synchronous inside user gestures.
+  const bareCandidate = cleanOpenTarget(prompt)
+  if (bareCandidate) {
+    const bareDomain = tryResolveDirectDomain(bareCandidate)
+    if (bareDomain) {
+      const copy = formatOpenCopy(bareDomain.label, languageMode)
+      return {
+        action: { type: 'open_url', url: bareDomain.url, label: bareDomain.label },
+        displayText: copy.displayText,
+        spokenText: copy.spokenText,
+        source: 'direct_domain',
+      }
+    }
+
+    const bareShortcut = SITE_SHORTCUTS[normalizeSiteKey(bareCandidate)]
+    if (bareShortcut) {
+      const copy = formatOpenCopy(bareShortcut.label, languageMode)
+      return {
+        action: { type: 'open_url', url: bareShortcut.url, label: bareShortcut.label },
+        displayText: copy.displayText,
+        spokenText: copy.spokenText,
+        source: 'shortcut',
+      }
+    }
+  }
+
+  // 3. Extract target from open/kholo/chalao/go to phrases
   const rawTarget = extractOpenTarget(prompt)
   if (!rawTarget) return null
 
-  // 3. Direct domain or URL (e.g., github.com, wikipedia.org, iilm.edu)
+  // 4. Direct domain or URL (e.g., github.com, wikipedia.org, iilm.edu)
   const direct = tryResolveDirectDomain(rawTarget)
   if (direct) {
     const copy = formatOpenCopy(direct.label, languageMode)
@@ -578,7 +605,7 @@ export function matchLocalSiteIntent(
     }
   }
 
-  // 4. Known shortcut map (handles multi-word names like "google drive", "whatsapp web", "stack overflow")
+  // 5. Known shortcut map (handles multi-word names like "google drive", "whatsapp web", "stack overflow")
   const normalizedKey = normalizeSiteKey(rawTarget)
   const shortcut = SITE_SHORTCUTS[normalizedKey]
   if (shortcut) {

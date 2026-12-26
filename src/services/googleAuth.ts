@@ -1,37 +1,9 @@
 import { GOOGLE_OAUTH_SCOPES } from '../constants/defaults'
 import type { GoogleAuthSession } from '../types/ultron'
 
-interface GisTokenResponse {
-  access_token?: string
-  expires_in?: number | string
-  scope?: string
-  error?: string
-  error_description?: string
-}
-
-interface GisTokenClient {
-  requestAccessToken: (overrideConfig?: { prompt?: string }) => void
-}
-
-interface GisNamespace {
-  accounts?: {
-    oauth2?: {
-      initTokenClient: (config: {
-        client_id: string
-        scope: string
-        callback: (response: GisTokenResponse) => void
-        error_callback?: (error: { type?: string; message?: string }) => void
-      }) => GisTokenClient
-      revoke: (accessToken: string, done?: () => void) => void
-    }
-  }
-}
-
-declare global {
-  interface Window {
-    google?: GisNamespace
-  }
-}
+const GOOGLE_AUTH_ENDPOINT = 'https://accounts.google.com/o/oauth2/v2/auth'
+const GOOGLE_REVOKE_ENDPOINT = 'https://oauth2.googleapis.com/revoke'
+const OAUTH_STATE_STORAGE_KEY = 'ultron.googleOAuthState.v1'
 
 export class GoogleApiError extends Error {
   public readonly status: number
@@ -47,61 +19,19 @@ export class GoogleApiError extends Error {
   }
 }
 
-const GIS_SCRIPT_SRC = 'https://accounts.google.com/gsi/client'
-let gisLoadPromise: Promise<void> | null = null
+export type GoogleRedirectResult =
+  | { status: 'none' }
+  | { status: 'success'; session: GoogleAuthSession }
+  | { status: 'error'; message: string }
 
-export function ensureGisLoaded(timeoutMs = 10000): Promise<void> {
-  if (typeof window !== 'undefined' && window.google?.accounts?.oauth2?.initTokenClient) {
-    return Promise.resolve()
+function generateOAuthState(): string {
+  try {
+    const bytes = new Uint8Array(16)
+    window.crypto.getRandomValues(bytes)
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+  } catch {
+    return `${Date.now()}-${Math.random().toString(36).slice(2, 12)}`
   }
-
-  if (gisLoadPromise) return gisLoadPromise
-
-  gisLoadPromise = new Promise<void>((resolve, reject) => {
-    const start = Date.now()
-
-    const checkReady = () => {
-      if (window.google?.accounts?.oauth2?.initTokenClient) {
-        resolve()
-        return true
-      }
-      if (Date.now() - start >= timeoutMs) {
-        gisLoadPromise = null
-        reject(
-          new GoogleApiError(
-            'Google Identity Services failed to load. Check your internet connection or ad blocker.',
-          ),
-        )
-        return true
-      }
-      return false
-    }
-
-    const existing = document.querySelector<HTMLScriptElement>(`script[src="${GIS_SCRIPT_SRC}"]`)
-    if (!existing) {
-      const script = document.createElement('script')
-      script.src = GIS_SCRIPT_SRC
-      script.async = true
-      script.defer = true
-      script.onerror = () => {
-        gisLoadPromise = null
-        reject(
-          new GoogleApiError(
-            'Could not load Google Sign-In script. Disable script blockers and try again.',
-          ),
-        )
-      }
-      document.head.appendChild(script)
-    }
-
-    const poll = window.setInterval(() => {
-      if (checkReady()) {
-        window.clearInterval(poll)
-      }
-    }, 150)
-  })
-
-  return gisLoadPromise
 }
 
 export function isSessionValid(session: GoogleAuthSession | null): session is GoogleAuthSession {
@@ -142,12 +72,31 @@ async function fetchGoogleUserProfile(accessToken: string): Promise<{
   }
 }
 
-export async function signInWithGoogle(clientId: string): Promise<GoogleAuthSession> {
+export function buildGoogleOAuthRedirectUrl(
+  clientId: string,
+  redirectUri: string,
+  state: string,
+): string {
+  const params = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    response_type: 'token',
+    scope: GOOGLE_OAUTH_SCOPES,
+    include_granted_scopes: 'true',
+    prompt: 'consent',
+    state,
+  })
+  return `${GOOGLE_AUTH_ENDPOINT}?${params.toString()}`
+}
+
+/**
+ * Initiates a standard same-tab OAuth 2.0 implicit redirect flow (response_type=token).
+ * Redirects back to window.location.origin with the access token in the URL hash.
+ */
+export function startGoogleRedirectSignIn(clientId: string): void {
   const trimmedId = clientId.trim()
   if (!trimmedId) {
-    throw new GoogleApiError(
-      'Enter your Google OAuth Client ID in Settings before signing in.',
-    )
+    throw new GoogleApiError('Enter your Google OAuth Client ID in Settings before signing in.')
   }
   if (!trimmedId.includes('.apps.googleusercontent.com')) {
     throw new GoogleApiError(
@@ -155,110 +104,117 @@ export async function signInWithGoogle(clientId: string): Promise<GoogleAuthSess
     )
   }
 
-  await ensureGisLoaded()
-
-  const oauth2 = window.google?.accounts?.oauth2
-  if (!oauth2?.initTokenClient) {
-    throw new GoogleApiError('Google OAuth client is unavailable in this browser.')
+  const state = generateOAuthState()
+  try {
+    window.sessionStorage.setItem(OAUTH_STATE_STORAGE_KEY, state)
+  } catch {
+    // Ignore storage restriction; hash validation still handles tokens cleanly
   }
 
-  const tokenResp = await new Promise<GisTokenResponse>((resolve, reject) => {
-    let settled = false
-    const done = (fn: () => void) => {
-      if (settled) return
-      settled = true
-      fn()
+  const authUrl = buildGoogleOAuthRedirectUrl(trimmedId, window.location.origin, state)
+  window.location.assign(authUrl)
+}
+
+/**
+ * Reads an OAuth 2.0 access_token (or error) from window.location.hash on load
+ * and immediately clears the URL hash cleanly so tokens never linger in the address bar.
+ */
+export async function consumeGoogleOAuthRedirect(): Promise<GoogleRedirectResult> {
+  if (typeof window === 'undefined') return { status: 'none' }
+  const rawHash = window.location.hash.startsWith('#')
+    ? window.location.hash.slice(1)
+    : window.location.hash
+  if (!rawHash) return { status: 'none' }
+
+  const params = new URLSearchParams(rawHash)
+  const accessToken = params.get('access_token')
+  const error = params.get('error')
+  if (!accessToken && !error) {
+    return { status: 'none' }
+  }
+
+  // Always clear the hash immediately so tokens never remain in URL bar or history
+  try {
+    window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`)
+  } catch {
+    window.location.hash = ''
+  }
+
+  let expectedState: string | null = null
+  try {
+    expectedState = window.sessionStorage.getItem(OAUTH_STATE_STORAGE_KEY)
+    window.sessionStorage.removeItem(OAUTH_STATE_STORAGE_KEY)
+  } catch {
+    expectedState = null
+  }
+
+  const returnedState = params.get('state')
+  if (expectedState && returnedState !== expectedState) {
+    return {
+      status: 'error',
+      message: 'Google Sign-In state verification failed. Please try signing in again.',
     }
+  }
 
-    try {
-      const tokenClient = oauth2.initTokenClient({
-        client_id: trimmedId,
-        scope: GOOGLE_OAUTH_SCOPES,
-        callback: (response) => {
-          if (response.error) {
-            done(() =>
-              reject(
-                new GoogleApiError(
-                  response.error === 'access_denied'
-                    ? 'Google Sign-In was cancelled or denied.'
-                    : response.error_description || `Google OAuth error: ${response.error}`,
-                ),
-              ),
-            )
-            return
-          }
-          if (!response.access_token) {
-            done(() =>
-              reject(new GoogleApiError('Google did not return an access token.')),
-            )
-            return
-          }
-          done(() => resolve(response))
-        },
-        error_callback: (err) => {
-          const message =
-            err?.type === 'popup_closed'
-              ? 'Google Sign-In window was closed before completing.'
-              : err?.type === 'popup_failed_to_open'
-                ? 'Browser blocked the Google Sign-In pop-up. Allow pop-ups for this site and try again.'
-                : err?.message || `Google Sign-In failed (${err?.type || 'unknown'}).`
-          done(() => reject(new GoogleApiError(message)))
-        },
-      })
-
-      tokenClient.requestAccessToken({ prompt: 'consent' })
-    } catch (err) {
-      done(() =>
-        reject(
-          new GoogleApiError(
-            err instanceof Error
-              ? `Could not launch Google Sign-In: ${err.message}`
-              : 'Could not launch Google Sign-In.',
-          ),
-        ),
-      )
+  if (error) {
+    const desc = params.get('error_description')
+    return {
+      status: 'error',
+      message:
+        error === 'access_denied'
+          ? 'Google Sign-In was cancelled or denied.'
+          : desc || `Google OAuth error: ${error}`,
     }
-  })
+  }
 
-  const expiresInSec =
-    typeof tokenResp.expires_in === 'number'
-      ? tokenResp.expires_in
-      : typeof tokenResp.expires_in === 'string'
-        ? Number.parseInt(tokenResp.expires_in, 10)
-        : 3500
+  if (!accessToken) {
+    return { status: 'error', message: 'Google did not return an access token.' }
+  }
 
-  const profile = await fetchGoogleUserProfile(tokenResp.access_token!)
+  const expiresInRaw = params.get('expires_in')
+  const expiresInSec = expiresInRaw ? Number.parseInt(expiresInRaw, 10) : 3500
+  const scope = params.get('scope') || undefined
+  const profile = await fetchGoogleUserProfile(accessToken)
 
   return {
-    accessToken: tokenResp.access_token!,
-    expiresAt: Date.now() + (Number.isFinite(expiresInSec) ? expiresInSec : 3500) * 1000,
-    scope: tokenResp.scope,
-    ...profile,
+    status: 'success',
+    session: {
+      accessToken,
+      expiresAt: Date.now() + (Number.isFinite(expiresInSec) && expiresInSec > 0 ? expiresInSec : 3500) * 1000,
+      scope,
+      ...profile,
+    },
   }
 }
 
 export async function signOutFromGoogle(session: GoogleAuthSession | null): Promise<void> {
   if (!session?.accessToken) return
   try {
-    if (window.google?.accounts?.oauth2?.revoke) {
-      await new Promise<void>((resolve) => {
-        const timer = window.setTimeout(resolve, 1200)
-        window.google!.accounts!.oauth2!.revoke(session.accessToken, () => {
-          window.clearTimeout(timer)
-          resolve()
-        })
-      })
-    }
+    await fetch(GOOGLE_REVOKE_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: new URLSearchParams({ token: session.accessToken }),
+    })
   } catch {
     // Ignore revoke errors during sign-out
   }
 }
 
-export function mapGoogleHttpError(status: number, rawMessage: string, serviceLabel: string): GoogleApiError {
+export function mapGoogleHttpError(
+  status: number,
+  rawMessage: string,
+  serviceLabel: string,
+): GoogleApiError {
   const lower = rawMessage.toLowerCase()
-  if (status === 401 || lower.includes('invalid credentials') || lower.includes('unauthenticated')) {
+  if (
+    status === 401 ||
+    lower.includes('invalid credentials') ||
+    lower.includes('unauthenticated')
+  ) {
     return new GoogleApiError(
-      `Your Google session expired. Open Settings and click Sign in with Google again.`,
+      'Your Google session expired. Open Settings and click Sign in with Google again.',
       status,
       true,
     )
@@ -280,7 +236,10 @@ export function mapGoogleHttpError(status: number, rawMessage: string, serviceLa
     return new GoogleApiError(`${serviceLabel} access denied: ${rawMessage || 'HTTP 403'}`, status)
   }
   if (status === 429) {
-    return new GoogleApiError(`${serviceLabel} quota limit reached. Please try again later.`, status)
+    return new GoogleApiError(
+      `${serviceLabel} quota limit reached. Please try again later.`,
+      status,
+    )
   }
   return new GoogleApiError(
     rawMessage || `${serviceLabel} request failed (HTTP ${status}).`,

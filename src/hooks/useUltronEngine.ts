@@ -4,11 +4,12 @@ import { parseGeminiResponse } from '../services/actionParser'
 import { GeminiError, generateUltronReply } from '../services/gemini'
 import { listGmailMessages } from '../services/gmail'
 import {
+  consumeGoogleOAuthRedirect,
   GoogleApiError,
   hasGoogleScope,
   isSessionValid,
-  signInWithGoogle,
   signOutFromGoogle,
+  startGoogleRedirectSignIn,
 } from '../services/googleAuth'
 import { createCalendarEvent, listUpcomingCalendarEvents } from '../services/googleCalendar'
 import {
@@ -128,6 +129,40 @@ export function useUltronEngine() {
     },
     [],
   )
+
+  const handledOAuthRedirectRef = useRef(false)
+  useEffect(() => {
+    if (handledOAuthRedirectRef.current) return
+    handledOAuthRedirectRef.current = true
+
+    setGoogleAuthLoading(false)
+
+    void consumeGoogleOAuthRedirect().then((result) => {
+      if (!isMountedRef.current || result.status === 'none') return
+
+      if (result.status === 'success') {
+        setGoogleAuthError(null)
+        setGoogleSession(result.session)
+        pushToast({
+          kind: 'success',
+          title: 'Google Connected',
+          message: result.session.email
+            ? `Signed in as ${result.session.email} (Calendar, YouTube & Gmail ready).`
+            : 'Google Calendar, YouTube & Gmail APIs are now connected.',
+          durationMs: 5500,
+        })
+        return
+      }
+
+      setGoogleAuthError(result.message)
+      pushToast({
+        kind: 'error',
+        title: 'Google Sign-In Failed',
+        message: result.message,
+        durationMs: 6500,
+      })
+    })
+  }, [pushToast])
 
   const clearInlineError = useCallback(() => {
     setInlineError(null)
@@ -1062,21 +1097,13 @@ export function useUltronEngine() {
     setTimers((prev) => prev.filter((t) => t.id !== id))
   }, [])
 
-  const connectGoogle = useCallback(async () => {
+  const connectGoogle = useCallback(() => {
     setGoogleAuthError(null)
     setGoogleAuthLoading(true)
     try {
-      const session = await signInWithGoogle(settingsRef.current.googleClientId)
-      setGoogleSession(session)
-      pushToast({
-        kind: 'success',
-        title: 'Google Connected',
-        message: session.email
-          ? `Signed in as ${session.email} (Calendar, YouTube & Gmail ready).`
-          : 'Google Calendar, YouTube & Gmail APIs are now connected.',
-        durationMs: 5000,
-      })
+      startGoogleRedirectSignIn(settingsRef.current.googleClientId)
     } catch (err) {
+      setGoogleAuthLoading(false)
       const message =
         err instanceof GoogleApiError
           ? err.userMessage
@@ -1090,8 +1117,6 @@ export function useUltronEngine() {
         message,
         durationMs: 6500,
       })
-    } finally {
-      setGoogleAuthLoading(false)
     }
   }, [pushToast])
 

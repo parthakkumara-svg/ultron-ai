@@ -248,11 +248,11 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                 className="w-full rounded-xl border border-white/12 bg-black/55 px-3.5 py-2.5 font-mono text-[11px] text-white placeholder:text-white/25 transition-colors focus:border-crimson/65 focus:outline-none focus:ring-1 focus:ring-crimson/40"
               />
               <p className="text-[10px] leading-relaxed text-white/38">
-                Add{' '}
+                Uses a same-tab redirect (no pop-ups). Add{' '}
                 <span className="font-mono text-white/55">
                   {typeof window !== 'undefined' ? window.location.origin : 'https://your-app.vercel.app'}
                 </span>{' '}
-                to Authorized JavaScript origins in Google Cloud Console and enable Calendar API, YouTube Data API v3, &amp; Gmail API.
+                to <span className="text-white/60">Authorized redirect URIs</span> (and Authorized JavaScript origins) in Google Cloud Console, and enable Calendar API, YouTube Data API v3, &amp; Gmail API.
               </p>
             </div>
 

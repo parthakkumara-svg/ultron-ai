@@ -15,7 +15,12 @@ export const GOOGLE_OAUTH_SCOPES = [
   'profile',
 ].join(' ')
 
-export const GEMINI_MODELS = ['gemini-3.8-flash'] as const
+export const GEMINI_MODELS = [
+  'gemini-3.8-flash',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-flash-latest',
+] as const
 
 export const MAX_CONTEXT_MESSAGES = 12
 export const MAX_STORED_MESSAGES = 80

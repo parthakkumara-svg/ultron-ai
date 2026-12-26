@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { DEFAULT_SYSTEM_PROMPT, LANGUAGE_LABELS, MAX_STORED_MESSAGES } from '../constants/defaults'
+import {
+  DEFAULT_SYSTEM_PROMPT,
+  GEMINI_MODELS,
+  LANGUAGE_LABELS,
+  MAX_STORED_MESSAGES,
+} from '../constants/defaults'
 import { parseGeminiResponse } from '../services/actionParser'
 import { GeminiError, generateUltronReply } from '../services/gemini'
 import { listGmailMessages } from '../services/gmail'
@@ -591,6 +596,15 @@ export function useUltronEngine() {
         if (myTurnId !== turnIdRef.current) return
         setRetryStatus(null)
 
+        if (result.modelUsed !== GEMINI_MODELS[0]) {
+          pushToast({
+            kind: 'info',
+            title: 'Fallback Model Active',
+            message: `${GEMINI_MODELS[0]} was busy — answered using ${result.modelUsed}.`,
+            durationMs: 4200,
+          })
+        }
+
         const parsed = parseGeminiResponse(result.rawText, prompt)
 
         if (parsed.actionParseWarning) {
@@ -662,12 +676,19 @@ export function useUltronEngine() {
               ? err.message
               : 'Something went wrong processing your command.'
 
+        const errorTitle =
+          err instanceof GeminiError && typeof err.status === 'number'
+            ? err.status > 0
+              ? `Gemini Error (HTTP ${err.status})`
+              : 'Gemini Network Error'
+            : 'ULTRON Error'
+
         setInlineError(friendlyMessage)
         pushToast({
           kind: 'error',
-          title: 'ULTRON Error',
+          title: errorTitle,
           message: friendlyMessage,
-          durationMs: 6500,
+          durationMs: 10000,
         })
       } finally {
         if (myTurnId === turnIdRef.current) {

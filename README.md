@@ -11,7 +11,7 @@ A futuristic, crimson-obsidian AI voice assistant web application built with **R
   - Optional continuous `"Hey Ultron"` fuzzy wake-word listener (supports trailing commands spoken in the same breath).
   - Global shortcuts: `Space` (outside text inputs) and `Ctrl+Shift+U` to toggle the mic instantly.
 - **Gemini AI Brain + Bulletproof Action Parsing**:
-  - Direct frontend calls to `gemini-3.8-flash`.
+  - Direct frontend calls to `gemini-3.8-flash`, with automatic fallback discovery via `/v1beta/models` (e.g., `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-flash-latest`) on HTTP `429`/`503` and exact status/error reporting.
   - Sends system instructions + last 12 messages from `localStorage`.
   - Defensive `try/catch` extractor for `<<ACTION>>{...}<<END>>` tags — malformed JSON, truncated tags, or unsafe URLs never crash or leak to speech.
   - Smart actions: YouTube search/play, ChatGPT, Google search, and floating countdown/Pomodoro timers with audio + voice alerts.

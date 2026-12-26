@@ -12,6 +12,12 @@ export interface GeminiResult {
   modelUsed: string
 }
 
+export interface GeminiAttemptFailure {
+  model: string
+  status: number
+  rawMessage: string
+}
+
 interface GeminiContentPart {
   text?: string
   thought?: boolean
@@ -33,6 +39,69 @@ interface GeminiApiResponse {
     code?: number
     message?: string
     status?: string
+  }
+}
+
+interface GeminiListModelsResponse {
+  models?: Array<{
+    name?: string
+    supportedGenerationMethods?: string[]
+  }>
+}
+
+const MODELS_CACHE_TTL_MS = 10 * 60 * 1000
+const MODELS_DISCOVERY_TIMEOUT_MS = 5000
+const FALLBACK_DELAY_MS = 500
+const RETRY_SAME_MODEL_DELAY_MS = 1500
+const MAX_FALLBACK_MODELS = 3
+
+const EXCLUDED_MODEL_TOKENS = [
+  'tts',
+  'image',
+  'live',
+  'audio',
+  'embed',
+  'cyber',
+  'transcribe',
+  'translate',
+  'veo',
+  'lyria',
+  'nano',
+  'gemini-1.',
+  'gemini-2.0',
+]
+
+let cachedModels: { apiKey: string; fetchedAt: number; models: string[] } | null = null
+
+export type GeminiRetryHandler = (info: {
+  attempt: number
+  maxRetries: number
+  delayMs: number
+  reason: string
+  model?: string
+  status?: number
+}) => void
+
+export class GeminiError extends Error {
+  public readonly userMessage: string
+  public readonly status?: number
+  public readonly rawMessage?: string
+  public readonly attempts?: GeminiAttemptFailure[]
+
+  constructor(
+    userMessage: string,
+    options?: {
+      status?: number
+      rawMessage?: string
+      attempts?: GeminiAttemptFailure[]
+    },
+  ) {
+    super(userMessage)
+    this.name = 'GeminiError'
+    this.userMessage = userMessage
+    this.status = options?.status
+    this.rawMessage = options?.rawMessage
+    this.attempts = options?.attempts
   }
 }
 
@@ -86,15 +155,6 @@ function buildSystemInstruction(settings: UltronSettings): string {
   ].join('\n\n')
 }
 
-const RETRY_DELAYS_MS = [1500, 3000] as const
-
-export type GeminiRetryHandler = (info: {
-  attempt: number
-  maxRetries: number
-  delayMs: number
-  reason: string
-}) => void
-
 function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) {
     return Promise.reject(new GeminiError('Request cancelled.'))
@@ -114,11 +174,137 @@ function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
   })
 }
 
+function formatStatusPrefix(status: number): string {
+  return status > 0 ? `HTTP ${status}` : 'Network'
+}
+
+function isFlashTextModel(modelId: string): boolean {
+  const lower = modelId.toLowerCase()
+  if (!lower.includes('flash')) return false
+  return !EXCLUDED_MODEL_TOKENS.some((token) => lower.includes(token))
+}
+
+function supportsThinkingConfig(modelId: string): boolean {
+  const lower = modelId.toLowerCase()
+  return lower.includes('gemini-3') || lower.includes('gemini-4')
+}
+
+/**
+ * Queries GET /v1beta/models to find live generateContent Flash models available for this API key.
+ * Cached in memory for 10 minutes per API key so fallback discovery adds zero latency after first hit.
+ */
+async function discoverFallbackFlashModels(
+  apiKey: string,
+  excludeModel: string,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  const curated = GEMINI_MODELS.filter((m) => m !== excludeModel)
+
+  if (
+    cachedModels &&
+    cachedModels.apiKey === apiKey &&
+    Date.now() - cachedModels.fetchedAt < MODELS_CACHE_TTL_MS
+  ) {
+    return mergeFallbackOrder(curated, cachedModels.models, excludeModel)
+  }
+
+  const controller = new AbortController()
+  const timeoutId = window.setTimeout(
+    () => controller.abort('models_timeout'),
+    MODELS_DISCOVERY_TIMEOUT_MS,
+  )
+  const onExternalAbort = () => controller.abort('cancelled')
+  signal?.addEventListener('abort', onExternalAbort, { once: true })
+
+  try {
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`,
+      { signal: controller.signal },
+    )
+    if (!response.ok) {
+      console.warn(
+        `[ULTRON Gemini] Model discovery failed: HTTP ${response.status} — using curated Flash fallback list.`,
+      )
+      return [...curated]
+    }
+
+    const data = (await response.json()) as GeminiListModelsResponse
+    const discovered = (data.models ?? [])
+      .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
+      .map((m) => (m.name ?? '').replace(/^models\//, '').trim())
+      .filter((id) => id.length > 0 && isFlashTextModel(id))
+
+    cachedModels = {
+      apiKey,
+      fetchedAt: Date.now(),
+      models: discovered,
+    }
+
+    console.info('[ULTRON Gemini] Available Flash models for key:', discovered)
+    return mergeFallbackOrder(curated, discovered, excludeModel)
+  } catch (err) {
+    console.warn('[ULTRON Gemini] Could not list models for fallback:', err)
+    return [...curated]
+  } finally {
+    window.clearTimeout(timeoutId)
+    signal?.removeEventListener('abort', onExternalAbort)
+  }
+}
+
+function mergeFallbackOrder(
+  curated: readonly string[],
+  discovered: string[],
+  excludeModel: string,
+): string[] {
+  const seen = new Set<string>([excludeModel])
+  const ordered: string[] = []
+
+  // First prioritize curated fallbacks that are actually present in the discovered list
+  const discoveredSet = new Set(discovered)
+  if (discoveredSet.size > 0) {
+    for (const model of curated) {
+      if (!seen.has(model) && discoveredSet.has(model)) {
+        seen.add(model)
+        ordered.push(model)
+      }
+    }
+    // Then add any other active Flash models returned by /models (preferring lite / latest first)
+    const remaining = discovered
+      .filter((id) => !seen.has(id))
+      .sort((a, b) => {
+        const score = (id: string) => {
+          if (id === 'gemini-flash-latest') return 0
+          if (id.includes('flash-lite')) return 1
+          if (id.includes('3.6-flash')) return 2
+          if (id.includes('3.7-flash')) return 3
+          if (id.includes('gemini-3')) return 4
+          return 5
+        }
+        return score(a) - score(b)
+      })
+    for (const model of remaining) {
+      seen.add(model)
+      ordered.push(model)
+    }
+  } else {
+    for (const model of curated) {
+      if (!seen.has(model)) {
+        seen.add(model)
+        ordered.push(model)
+      }
+    }
+  }
+
+  return ordered.slice(0, MAX_FALLBACK_MODELS)
+}
+
 function mapGeminiError(
+  model: string,
   status: number,
-  message: string,
-): { friendly: string; retryable: boolean; retryReason?: string } {
-  const lower = message.toLowerCase()
+  rawMessage: string,
+): { friendly: string; canFallback: boolean; retryReason?: string } {
+  const lower = rawMessage.toLowerCase()
+  const detail = rawMessage.trim() || `HTTP ${status}`
 
   if (
     status === 401 ||
@@ -128,15 +314,16 @@ function mapGeminiError(
     lower.includes('invalid api key')
   ) {
     return {
-      friendly: 'Invalid Gemini API key. Open Settings and paste a valid key from Google AI Studio.',
-      retryable: false,
+      friendly: `HTTP ${status} (${model}): Invalid or unauthorized Gemini API key — ${detail}`,
+      canFallback: false,
     }
   }
 
   if (status === 404 || lower.includes('not found') || lower.includes('not supported')) {
     return {
-      friendly: `Model unavailable (${message || '404'}). Check your Gemini API key and model access.`,
-      retryable: false,
+      friendly: `HTTP ${status} (${model}): Model unavailable — ${detail}`,
+      canFallback: true,
+      retryReason: `HTTP ${status} unavailable`,
     }
   }
 
@@ -147,40 +334,31 @@ function mapGeminiError(
     lower.includes('resource_exhausted')
   ) {
     return {
-      friendly: 'Gemini rate limit or quota reached. Please wait a moment and try again.',
-      retryable: status === 429 || lower.includes('rate limit') || lower.includes('resource_exhausted'),
-      retryReason: 'Rate limited',
+      friendly: `HTTP ${status || 429} (${model}): Rate limit / quota — ${detail}`,
+      canFallback: true,
+      retryReason: `HTTP ${status || 429} rate limit`,
     }
   }
 
   if (status === 503 || lower.includes('unavailable') || lower.includes('overloaded')) {
     return {
-      friendly: 'Gemini service is temporarily busy. Please try again in a moment.',
-      retryable: true,
-      retryReason: 'Service busy',
+      friendly: `HTTP ${status || 503} (${model}): Server overloaded — ${detail}`,
+      canFallback: true,
+      retryReason: `HTTP ${status || 503} server busy`,
     }
   }
 
   if (status >= 500) {
     return {
-      friendly: 'Gemini service is temporarily busy. Please try again in a moment.',
-      retryable: false,
+      friendly: `HTTP ${status} (${model}): Server error — ${detail}`,
+      canFallback: true,
+      retryReason: `HTTP ${status} server error`,
     }
   }
 
   return {
-    friendly: message || `Gemini request failed (HTTP ${status}).`,
-    retryable: false,
-  }
-}
-
-export class GeminiError extends Error {
-  public readonly userMessage: string
-
-  constructor(userMessage: string) {
-    super(userMessage)
-    this.name = 'GeminiError'
-    this.userMessage = userMessage
+    friendly: `${formatStatusPrefix(status)} (${model}): ${detail}`,
+    canFallback: false,
   }
 }
 
@@ -190,11 +368,13 @@ async function requestGeminiModel(
   systemInstruction: string,
   contents: GeminiContent[],
   signal?: AbortSignal,
+  includeThinking = supportsThinkingConfig(model),
 ): Promise<{
   text: string
   status: number
+  rawMessage?: string
   errorMessage?: string
-  retryable?: boolean
+  canFallback?: boolean
   retryReason?: string
 }> {
   const controller = new AbortController()
@@ -204,6 +384,14 @@ async function requestGeminiModel(
   signal?.addEventListener('abort', handleExternalAbort, { once: true })
 
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`
+  const generationConfig: Record<string, unknown> = {
+    maxOutputTokens: 1024,
+  }
+  if (includeThinking) {
+    generationConfig.thinkingConfig = {
+      thinkingLevel: 'LOW',
+    }
+  }
 
   try {
     const response = await fetch(endpoint, {
@@ -217,39 +405,57 @@ async function requestGeminiModel(
           parts: [{ text: systemInstruction }],
         },
         contents,
-        generationConfig: {
-          maxOutputTokens: 1024,
-          thinkingConfig: {
-            thinkingLevel: 'LOW',
-          },
-        },
+        generationConfig,
       }),
     })
 
     let data: GeminiApiResponse = {}
+    let rawFallbackText = ''
     try {
-      data = (await response.json()) as GeminiApiResponse
+      rawFallbackText = await response.text()
+      data = rawFallbackText ? (JSON.parse(rawFallbackText) as GeminiApiResponse) : {}
     } catch {
-      const retryable = response.status === 429 || response.status === 503
+      const snippet = rawFallbackText.replace(/\s+/g, ' ').trim().slice(0, 140)
+      const rawMessage = snippet || `Unreadable response body (HTTP ${response.status})`
+      const canFallback = response.status === 429 || response.status === 503 || response.status >= 500
+      console.warn(`[ULTRON Gemini] ${model} failed`, {
+        status: response.status,
+        rawMessage,
+      })
       return {
         text: '',
         status: response.status,
-        errorMessage: retryable
-          ? 'Gemini service is temporarily busy. Please try again in a moment.'
-          : 'Received unreadable JSON from Gemini.',
-        retryable,
-        retryReason: retryable ? 'Service busy' : undefined,
+        rawMessage,
+        errorMessage: `HTTP ${response.status} (${model}): ${rawMessage}`,
+        canFallback,
+        retryReason: canFallback ? `HTTP ${response.status} busy` : undefined,
       }
     }
 
     if (!response.ok) {
-      const apiMsg = data.error?.message || `HTTP ${response.status}`
-      const mapped = mapGeminiError(response.status, apiMsg)
+      const apiMsg = data.error?.message || `HTTP ${response.status} ${response.statusText || ''}`.trim()
+      // If a fallback model rejects thinkingConfig with HTTP 400, retry once cleanly without it
+      if (
+        response.status === 400 &&
+        includeThinking &&
+        apiMsg.toLowerCase().includes('thinking')
+      ) {
+        console.warn(`[ULTRON Gemini] ${model} rejected thinkingConfig, retrying without it.`)
+        return requestGeminiModel(model, apiKey, systemInstruction, contents, signal, false)
+      }
+
+      const mapped = mapGeminiError(model, response.status, apiMsg)
+      console.warn(`[ULTRON Gemini] ${model} error`, {
+        status: response.status,
+        statusText: data.error?.status || response.statusText,
+        rawMessage: apiMsg,
+      })
       return {
         text: '',
         status: response.status,
+        rawMessage: apiMsg,
         errorMessage: mapped.friendly,
-        retryable: mapped.retryable,
+        canFallback: mapped.canFallback,
         retryReason: mapped.retryReason,
       }
     }
@@ -263,14 +469,16 @@ async function requestGeminiModel(
 
     if (!text) {
       const finishReason = data.candidates?.[0]?.finishReason
+      const rawMessage =
+        finishReason && finishReason !== 'STOP'
+          ? `Empty output (finishReason: ${finishReason})`
+          : 'Empty response from model'
       return {
         text: '',
         status: 200,
-        errorMessage:
-          finishReason && finishReason !== 'STOP'
-            ? `Gemini halted response (${finishReason}). Please rephrase your command.`
-            : 'Gemini returned an empty response. Please try again.',
-        retryable: false,
+        rawMessage,
+        errorMessage: `HTTP 200 (${model}): ${rawMessage}. Please rephrase your command.`,
+        canFallback: false,
       }
     }
 
@@ -280,23 +488,26 @@ async function requestGeminiModel(
       if (signal?.aborted) {
         throw new GeminiError('Request cancelled.')
       }
+      const rawMessage = `Timed out after ${REQUEST_TIMEOUT_MS / 1000}s`
+      console.warn(`[ULTRON Gemini] ${model} timeout`, { status: 408, rawMessage })
       return {
         text: '',
         status: 408,
-        errorMessage: `Gemini request timed out after ${REQUEST_TIMEOUT_MS / 1000}s. Please try again in a moment.`,
-        retryable: true,
-        retryReason: 'Request timed out',
+        rawMessage,
+        errorMessage: `HTTP 408 (${model}): ${rawMessage}.`,
+        canFallback: true,
+        retryReason: 'HTTP 408 timeout',
       }
     }
+    const rawMessage = err instanceof Error ? err.message : 'Network connection failed'
+    console.warn(`[ULTRON Gemini] ${model} network error`, { status: 0, rawMessage })
     return {
       text: '',
       status: 0,
-      errorMessage:
-        err instanceof Error && err.message.toLowerCase().includes('fetch')
-          ? 'Network error reaching Gemini API. Check your internet connection.'
-          : 'Could not connect to Gemini API.',
-      retryable: true,
-      retryReason: 'Network issue',
+      rawMessage,
+      errorMessage: `Network (${model}): ${rawMessage}`,
+      canFallback: true,
+      retryReason: 'Network error',
     }
   } finally {
     window.clearTimeout(timeoutId)
@@ -318,34 +529,97 @@ export async function generateUltronReply(
 
   const systemInstruction = buildSystemInstruction(settings)
   const contents = buildConversationContents(history, userPrompt)
-  const model = GEMINI_MODELS[0]
-  const maxRetries = RETRY_DELAYS_MS.length
+  const primaryModel = GEMINI_MODELS[0]
+  const attempts: GeminiAttemptFailure[] = []
 
-  let lastError = 'Unable to reach Gemini right now.'
+  // 1. Try primary model (gemini-3.8-flash)
+  const primaryResult = await requestGeminiModel(
+    primaryModel,
+    apiKey,
+    systemInstruction,
+    contents,
+    signal,
+  )
+  if (primaryResult.text) {
+    return { rawText: primaryResult.text, modelUsed: primaryModel }
+  }
 
-  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-    const result = await requestGeminiModel(model, apiKey, systemInstruction, contents, signal)
+  attempts.push({
+    model: primaryModel,
+    status: primaryResult.status,
+    rawMessage: primaryResult.rawMessage || primaryResult.errorMessage || 'Unknown error',
+  })
 
-    if (result.text) {
-      return { rawText: result.text, modelUsed: model }
-    }
+  if (!primaryResult.canFallback) {
+    console.error('[ULTRON Gemini] Non-retryable failure:', attempts)
+    throw new GeminiError(primaryResult.errorMessage || 'Unable to reach Gemini right now.', {
+      status: primaryResult.status,
+      rawMessage: primaryResult.rawMessage,
+      attempts,
+    })
+  }
 
-    lastError = result.errorMessage || lastError
+  // 2. Discover currently available Flash fallback models for this API key via /models
+  onRetry?.({
+    attempt: 1,
+    maxRetries: MAX_FALLBACK_MODELS,
+    delayMs: FALLBACK_DELAY_MS,
+    reason: `${primaryResult.retryReason || `HTTP ${primaryResult.status}`} · Finding fallback`,
+    model: primaryModel,
+    status: primaryResult.status,
+  })
 
-    if (!result.retryable || attempt >= maxRetries) {
-      break
-    }
+  const fallbackModels = await discoverFallbackFlashModels(apiKey, primaryModel, signal)
+  const candidateQueue =
+    fallbackModels.length > 0 ? fallbackModels : [primaryModel]
 
-    const delayMs = RETRY_DELAYS_MS[attempt]
+  let lastResult = primaryResult
+
+  for (let i = 0; i < candidateQueue.length; i += 1) {
+    const model = candidateQueue[i]
+    const delayMs = model === primaryModel ? RETRY_SAME_MODEL_DELAY_MS : FALLBACK_DELAY_MS
+
     onRetry?.({
-      attempt: attempt + 1,
-      maxRetries,
+      attempt: i + 1,
+      maxRetries: candidateQueue.length,
       delayMs,
-      reason: result.retryReason ?? 'Temporary error',
+      reason: `${lastResult.retryReason || formatStatusPrefix(lastResult.status)} · Trying ${model}`,
+      model,
+      status: lastResult.status,
     })
 
     await sleepWithSignal(delayMs, signal)
+
+    const result = await requestGeminiModel(model, apiKey, systemInstruction, contents, signal)
+    if (result.text) {
+      if (model !== primaryModel) {
+        console.info(`[ULTRON Gemini] Succeeded using fallback model: ${model}`)
+      }
+      return { rawText: result.text, modelUsed: model }
+    }
+
+    lastResult = result
+    attempts.push({
+      model,
+      status: result.status,
+      rawMessage: result.rawMessage || result.errorMessage || 'Unknown error',
+    })
+
+    if (!result.canFallback) {
+      break
+    }
   }
 
-  throw new GeminiError(lastError)
+  // Build concise diagnostic message containing exact HTTP status code(s) and raw error message(s)
+  const summary = attempts
+    .map((a) => `${formatStatusPrefix(a.status)} [${a.model}]: ${a.rawMessage.slice(0, 120)}`)
+    .join(' | ')
+
+  console.error('[ULTRON Gemini] All models failed:', attempts)
+
+  throw new GeminiError(summary || lastResult.errorMessage || 'Unable to reach Gemini right now.', {
+    status: lastResult.status,
+    rawMessage: lastResult.rawMessage,
+    attempts,
+  })
 }

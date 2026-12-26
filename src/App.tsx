@@ -145,6 +145,7 @@ export function App() {
         settings={engine.settings}
         messageCount={engine.messages.length}
         wakeStatus={engine.wakeStatus}
+        testingVoice={engine.testingVoice}
         googleSession={engine.googleSession}
         googleAuthLoading={engine.googleAuthLoading}
         googleAuthError={engine.googleAuthError}
@@ -152,6 +153,7 @@ export function App() {
         onUpdate={engine.updateSettings}
         onResetPrompt={engine.resetSystemPrompt}
         onClearMemory={engine.handleClearMemory}
+        onTestVoice={() => void engine.testVoice()}
         onConnectGoogle={engine.connectGoogle}
         onDisconnectGoogle={engine.disconnectGoogle}
       />

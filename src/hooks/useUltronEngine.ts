@@ -64,6 +64,7 @@ export function useUltronEngine() {
   const [messages, setMessages] = useState<ChatMessage[]>(() => loadMessages())
   const [notes, setNotes] = useState<UltronNote[]>(() => loadNotes())
   const [replayingMessageId, setReplayingMessageId] = useState<string | null>(null)
+  const [testingVoice, setTestingVoice] = useState(false)
   const [googleSession, setGoogleSession] = useState<GoogleAuthSession | null>(() =>
     loadGoogleSession(),
   )
@@ -729,7 +730,14 @@ export function useUltronEngine() {
                 .speak({
                   text: alertLine,
                   settings: settingsRef.current,
-                  onFallbackNotice: () => {},
+                  onFallbackNotice: (title, message) => {
+                    pushToast({
+                      kind: 'warning',
+                      title,
+                      message,
+                      durationMs: 6500,
+                    })
+                  },
                 })
                 .finally(() => {
                   wakePausedForTimerSpeechRef.current = false
@@ -761,6 +769,7 @@ export function useUltronEngine() {
         stopBargeInListener()
         ttsEngine.stop()
         setReplayingMessageId(null)
+        setTestingVoice(false)
         setRetryStatus(null)
         setLiveTranscript('')
         stateRef.current = 'IDLE'
@@ -780,6 +789,7 @@ export function useUltronEngine() {
       stopBargeInListener()
       ttsEngine.stop()
       setReplayingMessageId(null)
+      setTestingVoice(false)
       setInlineError(null)
       setRetryStatus(null)
       setLiveTranscript(prompt)
@@ -887,7 +897,7 @@ export function useUltronEngine() {
               kind: 'warning',
               title,
               message,
-              durationMs: 5200,
+              durationMs: 6500,
             })
           },
         })
@@ -1081,6 +1091,7 @@ export function useUltronEngine() {
     wakePausedForTimerSpeechRef.current = false
     pendingTranscriptRef.current = ''
     setReplayingMessageId(null)
+    setTestingVoice(false)
     setRetryStatus(null)
     setLiveTranscript('')
     stateRef.current = 'IDLE'
@@ -1427,6 +1438,7 @@ export function useUltronEngine() {
       stopWakeListener()
       ttsEngine.stop()
 
+      setTestingVoice(false)
       setReplayingMessageId(messageId)
       stateRef.current = 'SPEAKING'
       setAssistantState('SPEAKING')
@@ -1441,7 +1453,7 @@ export function useUltronEngine() {
               kind: 'warning',
               title,
               message,
-              durationMs: 5200,
+              durationMs: 6500,
             })
           },
         })
@@ -1463,6 +1475,93 @@ export function useUltronEngine() {
       stopWakeListener,
     ],
   )
+
+  const testVoice = useCallback(async () => {
+    ttsEngine.unlockAudio()
+    sfxEngine.unlock()
+
+    if (testingVoice && stateRef.current === 'SPEAKING') {
+      stopAll()
+      return
+    }
+
+    const myTurnId = turnIdRef.current + 1
+    turnIdRef.current = myTurnId
+    requestAbortRef.current?.abort()
+    requestAbortRef.current = null
+    stopCommandListener()
+    stopWakeListener()
+    stopBargeInListener()
+    ttsEngine.stop()
+
+    setReplayingMessageId(null)
+    setTestingVoice(true)
+    setRetryStatus(null)
+    setLiveTranscript('')
+    stateRef.current = 'SPEAKING'
+    setAssistantState('SPEAKING')
+
+    const lang = settingsRef.current.languageMode
+    const sampleLine =
+      lang === 'hindi'
+        ? 'नमस्ते! मैं अल्ट्रॉन हूँ। वॉइस सिस्टम ऑनलाइन है।'
+        : lang === 'hinglish'
+          ? 'Hello! Main Ultron hoon. Voice system online aur clear hai.'
+          : 'Hello! I am Ultron. Voice output is online and crystal clear.'
+
+    let fallbackNotified = false
+    try {
+      const result = await ttsEngine.speak({
+        text: sampleLine,
+        settings: settingsRef.current,
+        onFallbackNotice: (title, message) => {
+          fallbackNotified = true
+          pushToast({
+            kind: 'warning',
+            title,
+            message,
+            durationMs: 6500,
+          })
+        },
+      })
+
+      if (myTurnId === turnIdRef.current) {
+        if (result.provider === 'elevenlabs') {
+          pushToast({
+            kind: 'success',
+            title: 'ElevenLabs Voice Verified',
+            message: `Played cleanly using Voice ID ${result.voiceName || settingsRef.current.elevenLabsVoiceId.trim()}.`,
+            durationMs: 4200,
+          })
+        } else if (result.provider === 'browser' && !fallbackNotified) {
+          pushToast({
+            kind: 'info',
+            title: 'Browser Voice Verified',
+            message: result.voiceName
+              ? `Played using ${result.voiceName}.`
+              : 'Played using default browser voice.',
+            durationMs: 4200,
+          })
+        }
+      }
+    } finally {
+      if (myTurnId === turnIdRef.current) {
+        setTestingVoice(false)
+        stateRef.current = 'IDLE'
+        setAssistantState('IDLE')
+        setLiveTranscript('')
+        scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
+      }
+    }
+  }, [
+    pushToast,
+    scheduleWakeRestart,
+    stopAll,
+    stopBargeInListener,
+    stopCommandListener,
+    stopWakeListener,
+    testingVoice,
+  ])
 
   const addNote = useCallback(
     (rawText: string) => {
@@ -1531,6 +1630,8 @@ export function useUltronEngine() {
     stopWakeListener()
     stopCommandListener()
     ttsEngine.stop()
+    setReplayingMessageId(null)
+    setTestingVoice(false)
     setInlineError(null)
     setLiveTranscript('Checking unread emails...')
     stateRef.current = 'THINKING'
@@ -1562,7 +1663,7 @@ export function useUltronEngine() {
         text: googleResult.spokenText,
         settings: settingsRef.current,
         onFallbackNotice: (title, message) => {
-          pushToast({ kind: 'warning', title, message, durationMs: 5200 })
+          pushToast({ kind: 'warning', title, message, durationMs: 6500 })
         },
       })
     } finally {
@@ -1636,6 +1737,7 @@ export function useUltronEngine() {
     messages,
     notes,
     replayingMessageId,
+    testingVoice,
     googleSession: isSessionValid(googleSession) ? googleSession : null,
     googleAuthLoading,
     googleAuthError,
@@ -1651,6 +1753,7 @@ export function useUltronEngine() {
     stopAll,
     submitTextCommand,
     replayMessage,
+    testVoice,
     addNote,
     toggleNote,
     deleteNote,

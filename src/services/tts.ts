@@ -8,15 +8,85 @@ export interface SpeakOptions {
   onFallbackNotice: (title: string, message: string) => void
 }
 
+export interface SpeakResult {
+  provider: 'elevenlabs' | 'browser' | 'none'
+  voiceName?: string
+  fallbackReason?: string
+}
+
+type PlaybackAttemptResult = { ok: true } | { ok: false; reason: string }
+
+interface BrowserSpeechResult {
+  voiceName?: string
+  errorReason?: string
+}
+
 const SILENT_BINS = 32
+const AUDIO_READY_TIMEOUT_MS = 4000
+const AUDIO_CTX_RESUME_TIMEOUT_MS = 400
+const VOICES_LOAD_TIMEOUT_MS = 500
+
+function formatPlaybackError(err: unknown, fallback: string): string {
+  if (err instanceof DOMException) {
+    if (err.name === 'NotAllowedError') {
+      return 'Browser blocked autoplay (NotAllowedError).'
+    }
+    if (err.name === 'NotSupportedError') {
+      return 'Audio format not supported by this browser.'
+    }
+    if (err.name === 'AbortError') {
+      return 'Audio playback was aborted.'
+    }
+    return `${err.name}: ${err.message || fallback}`.slice(0, 140)
+  }
+  if (err instanceof Error && err.message) {
+    return err.message.slice(0, 140)
+  }
+  return fallback
+}
+
+function formatElevenLabsError(err: unknown): { status?: number; reason: string } {
+  const status = (err as { status?: number })?.status
+  const rawMessage = err instanceof Error ? err.message.trim() : ''
+  const compactDetail =
+    rawMessage && !/^HTTP \d+$/i.test(rawMessage) ? ` (${rawMessage.slice(0, 120)})` : ''
+
+  if (status === 401) {
+    return { status, reason: `HTTP 401: Invalid ElevenLabs API key${compactDetail}` }
+  }
+  if (status === 402) {
+    return {
+      status,
+      reason: `HTTP 402: ElevenLabs quota exhausted or payment required${compactDetail}`,
+    }
+  }
+  if (status === 403) {
+    return { status, reason: `HTTP 403: ElevenLabs access denied${compactDetail}` }
+  }
+  if (status === 429) {
+    return { status, reason: `HTTP 429: ElevenLabs rate limit or quota reached${compactDetail}` }
+  }
+  if (err instanceof DOMException && err.name === 'AbortError') {
+    return { status, reason: `ElevenLabs request timed out after ${TTS_TIMEOUT_MS / 1000}s` }
+  }
+  if (typeof status === 'number' && status > 0) {
+    return { status, reason: `HTTP ${status}: ElevenLabs error${compactDetail}` }
+  }
+  if (rawMessage) {
+    return { status, reason: `ElevenLabs error: ${rawMessage.slice(0, 140)}` }
+  }
+  return { status, reason: 'ElevenLabs unavailable' }
+}
 
 class UltronSpeechEngine {
   private audioCtx: AudioContext | null = null
   private analyser: AnalyserNode | null = null
   private freqBuffer: Uint8Array<ArrayBuffer> = new Uint8Array(new ArrayBuffer(SILENT_BINS))
   private activeSource: AudioBufferSourceNode | null = null
+  private activeGain: GainNode | null = null
   private activeAudioElement: HTMLAudioElement | null = null
   private activeObjectUrl: string | null = null
+  private activeCancelPlayback: (() => void) | null = null
   private abortController: AbortController | null = null
   private leadInTimer: number | null = null
   private synthSafetyTimer: number | null = null
@@ -96,10 +166,32 @@ class UltronSpeechEngine {
     }
   }
 
+  private async resumeAudioContextWithTimeout(ctx: AudioContext): Promise<void> {
+    if (ctx.state !== 'suspended') return
+    await new Promise<void>((resolve) => {
+      let settled = false
+      const done = () => {
+        if (settled) return
+        settled = true
+        window.clearTimeout(timer)
+        resolve()
+      }
+      const timer = window.setTimeout(done, AUDIO_CTX_RESUME_TIMEOUT_MS)
+      ctx.resume().then(done, done)
+    })
+  }
+
   public unlockAudio(): void {
     const ctx = this.ensureAudioContext()
     if (ctx && ctx.state === 'suspended') {
       void ctx.resume().catch(() => {})
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.getVoices()
+      } catch {
+        // Ignore browser voice warmup errors
+      }
     }
   }
 
@@ -121,6 +213,16 @@ class UltronSpeechEngine {
       this.abortController = null
     }
 
+    const cancelActive = this.activeCancelPlayback
+    this.activeCancelPlayback = null
+    if (cancelActive) {
+      try {
+        cancelActive()
+      } catch {
+        // Ignore cancel hook issues
+      }
+    }
+
     if (this.activeSource) {
       try {
         this.activeSource.onended = null
@@ -132,8 +234,26 @@ class UltronSpeechEngine {
       this.activeSource = null
     }
 
+    if (this.activeGain) {
+      try {
+        this.analyser?.disconnect(this.activeGain)
+      } catch {
+        // Ignore disconnect issues
+      }
+      try {
+        this.activeGain.disconnect()
+      } catch {
+        // Ignore disconnect issues
+      }
+      this.activeGain = null
+    }
+
     if (this.activeAudioElement) {
       try {
+        this.activeAudioElement.onended = null
+        this.activeAudioElement.onerror = null
+        this.activeAudioElement.oncanplaythrough = null
+        this.activeAudioElement.oncanplay = null
         this.activeAudioElement.pause()
         this.activeAudioElement.src = ''
       } catch {
@@ -186,17 +306,24 @@ class UltronSpeechEngine {
 
     if (!response.ok) {
       let detail = `HTTP ${response.status}`
+      let rawText = ''
       try {
-        const errJson = (await response.json()) as {
+        rawText = await response.text()
+        const errJson = JSON.parse(rawText) as {
           detail?: { message?: string; status?: string } | string
+          message?: string
         }
         if (typeof errJson.detail === 'string') {
           detail = errJson.detail
         } else if (errJson.detail?.message) {
           detail = errJson.detail.message
+        } else if (errJson.message) {
+          detail = errJson.message
         }
       } catch {
-        // Keep HTTP status fallback
+        if (rawText.trim()) {
+          detail = rawText.trim().slice(0, 140)
+        }
       }
       const err = new Error(detail) as Error & { status?: number }
       err.status = response.status
@@ -210,23 +337,77 @@ class UltronSpeechEngine {
     return buffer
   }
 
-  private async playWithWebAudio(audioData: ArrayBuffer, playbackId: number): Promise<boolean> {
+  private async playWithWebAudio(
+    audioData: ArrayBuffer,
+    playbackId: number,
+  ): Promise<PlaybackAttemptResult> {
     const ctx = this.ensureAudioContext()
-    if (!ctx || !this.analyser) return false
+    if (!ctx || !this.analyser) {
+      return { ok: false, reason: 'Web Audio API unavailable in this browser.' }
+    }
 
     try {
       if (ctx.state === 'suspended') {
-        await ctx.resume()
+        await this.resumeAudioContextWithTimeout(ctx)
+      }
+      if (playbackId !== this.activePlaybackId) return { ok: true }
+
+      if (ctx.state !== 'running') {
+        const reason = `AudioContext stayed ${ctx.state} (browser autoplay policy).`
+        console.warn('[ULTRON TTS] Web Audio skipped:', reason)
+        return { ok: false, reason }
       }
 
       // Clone ArrayBuffer so decoding won't detach fallback data if needed
       const decoded = await ctx.decodeAudioData(audioData.slice(0))
-      if (playbackId !== this.activePlaybackId) return true
+      if (playbackId !== this.activePlaybackId) return { ok: true }
 
-      await new Promise<void>((resolve) => {
+      if (ctx.state !== 'running') {
+        const reason = `AudioContext became ${ctx.state} before playback.`
+        console.warn('[ULTRON TTS] Web Audio aborted:', reason)
+        return { ok: false, reason }
+      }
+
+      return await new Promise<PlaybackAttemptResult>((resolve) => {
+        let settled = false
         const source = ctx.createBufferSource()
         const gain = ctx.createGain()
         source.buffer = decoded
+
+        const cleanupAndResolve = (result: PlaybackAttemptResult) => {
+          if (settled) return
+          settled = true
+          window.clearTimeout(safetyTimer)
+          if (this.activeCancelPlayback === onCancel) {
+            this.activeCancelPlayback = null
+          }
+          if (this.activeSource === source) {
+            this.activeSource = null
+          }
+          if (this.activeGain === gain) {
+            this.activeGain = null
+          }
+          try {
+            source.onended = null
+            source.disconnect()
+          } catch {
+            // Ignore disconnect issues
+          }
+          try {
+            this.analyser?.disconnect(gain)
+          } catch {
+            // Ignore disconnect issues
+          }
+          try {
+            gain.disconnect()
+          } catch {
+            // Ignore disconnect issues
+          }
+          resolve(result)
+        }
+
+        const onCancel = () => cleanupAndResolve({ ok: true })
+        this.activeCancelPlayback = onCancel
 
         // 150ms lead-in delay prevents Bluetooth/browser hardware from clipping the opening word
         const startAt = ctx.currentTime + TTS_LEAD_IN_MS / 1000
@@ -238,39 +419,40 @@ class UltronSpeechEngine {
         gain.connect(ctx.destination)
 
         this.activeSource = source
+        this.activeGain = gain
 
         const maxDurationMs = Math.max(2500, Math.ceil(decoded.duration * 1000) + 1800)
         const safetyTimer = window.setTimeout(() => {
-          if (this.activeSource === source) {
-            this.activeSource = null
-          }
-          resolve()
+          cleanupAndResolve({ ok: true })
         }, maxDurationMs)
 
         source.onended = () => {
-          window.clearTimeout(safetyTimer)
-          if (this.activeSource === source) {
-            this.activeSource = null
-          }
-          try {
-            source.disconnect()
-            gain.disconnect()
-          } catch {
-            // Ignore disconnect issues
-          }
-          resolve()
+          cleanupAndResolve({ ok: true })
         }
 
-        source.start(startAt)
+        try {
+          source.start(startAt)
+        } catch (startErr) {
+          const reason = formatPlaybackError(startErr, 'Web Audio start failed.')
+          console.warn('[ULTRON TTS] Web Audio source.start failed:', startErr)
+          cleanupAndResolve({ ok: false, reason })
+        }
       })
-
-      return true
-    } catch {
-      return false
+    } catch (err) {
+      const reason = formatPlaybackError(err, 'Web Audio decoding/playback failed.')
+      console.warn('[ULTRON TTS] Web Audio playback failed:', err)
+      return { ok: false, reason }
     }
   }
 
-  private async playWithAudioElement(audioData: ArrayBuffer, playbackId: number): Promise<void> {
+  private async playWithAudioElement(
+    audioData: ArrayBuffer,
+    playbackId: number,
+  ): Promise<PlaybackAttemptResult> {
+    if (typeof Audio === 'undefined') {
+      return { ok: false, reason: 'HTMLAudioElement unavailable.' }
+    }
+
     const blob = new Blob([audioData], { type: 'audio/mpeg' })
     const url = URL.createObjectURL(blob)
     this.activeObjectUrl = url
@@ -280,16 +462,30 @@ class UltronSpeechEngine {
     audio.src = url
     this.activeAudioElement = audio
 
-    await new Promise<void>((resolve) => {
+    return await new Promise<PlaybackAttemptResult>((resolve) => {
       let settled = false
-      const finish = () => {
+      let readinessTimer: number | null = null
+      let playAttempted = false
+
+      const finish = (result: PlaybackAttemptResult) => {
         if (settled) return
         settled = true
+        if (readinessTimer !== null) {
+          window.clearTimeout(readinessTimer)
+          readinessTimer = null
+        }
         if (this.leadInTimer !== null) {
           window.clearTimeout(this.leadInTimer)
           this.leadInTimer = null
         }
         window.clearTimeout(safetyTimer)
+        if (this.activeCancelPlayback === onCancel) {
+          this.activeCancelPlayback = null
+        }
+        audio.onended = null
+        audio.onerror = null
+        audio.oncanplaythrough = null
+        audio.oncanplay = null
         if (this.activeAudioElement === audio) {
           this.activeAudioElement = null
         }
@@ -297,42 +493,115 @@ class UltronSpeechEngine {
           URL.revokeObjectURL(url)
           this.activeObjectUrl = null
         }
-        resolve()
+        resolve(result)
       }
 
-      const safetyTimer = window.setTimeout(finish, 60000)
-      audio.onended = finish
-      audio.onerror = finish
+      const onCancel = () => finish({ ok: true })
+      this.activeCancelPlayback = onCancel
+
+      const safetyTimer = window.setTimeout(() => {
+        finish(
+          playAttempted
+            ? { ok: true }
+            : { ok: false, reason: 'Audio element timed out before playback started.' },
+        )
+      }, 60000)
+
+      audio.onended = () => finish({ ok: true })
+      audio.onerror = () => {
+        if (playbackId !== this.activePlaybackId) {
+          finish({ ok: true })
+          return
+        }
+        const mediaErr = audio.error
+        const reason = mediaErr?.message
+          ? `Audio element error: ${mediaErr.message}`
+          : `Audio element failed (code ${mediaErr?.code ?? 'unknown'}).`
+        console.warn('[ULTRON TTS] Audio element error:', reason, mediaErr)
+        finish({ ok: false, reason })
+      }
 
       // Buffer before playing + 150ms silence lead-in
       const startPlayback = () => {
+        if (settled || playAttempted) return
+        if (readinessTimer !== null) {
+          window.clearTimeout(readinessTimer)
+          readinessTimer = null
+        }
         if (playbackId !== this.activePlaybackId) {
-          finish()
+          finish({ ok: true })
           return
         }
+        playAttempted = true
         this.leadInTimer = window.setTimeout(() => {
-          if (playbackId !== this.activePlaybackId) {
-            finish()
+          this.leadInTimer = null
+          if (settled || playbackId !== this.activePlaybackId) {
+            finish({ ok: true })
             return
           }
-          void audio.play().catch(finish)
+          audio.play().catch((err: unknown) => {
+            if (playbackId !== this.activePlaybackId) {
+              finish({ ok: true })
+              return
+            }
+            const reason = formatPlaybackError(err, 'audio.play() was blocked by the browser.')
+            console.warn('[ULTRON TTS] audio.play() rejected:', err)
+            finish({ ok: false, reason })
+          })
         }, TTS_LEAD_IN_MS)
       }
 
       if (audio.readyState >= 3) {
         startPlayback()
       } else {
-        audio.oncanplaythrough = () => {
-          audio.oncanplaythrough = null
-          startPlayback()
+        audio.oncanplaythrough = startPlayback
+        audio.oncanplay = startPlayback
+        // Guard against browsers that never emit canplaythrough on blob URLs
+        readinessTimer = window.setTimeout(startPlayback, AUDIO_READY_TIMEOUT_MS)
+        try {
+          audio.load()
+        } catch (loadErr) {
+          const reason = formatPlaybackError(loadErr, 'audio.load() failed.')
+          console.warn('[ULTRON TTS] audio.load() failed:', loadErr)
+          finish({ ok: false, reason })
         }
-        audio.load()
       }
     })
   }
 
-  private pickPreferredVoice(langMode: LanguageMode): SpeechSynthesisVoice | null {
-    const voices = window.speechSynthesis.getVoices()
+  private waitForVoices(): Promise<SpeechSynthesisVoice[]> {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      return Promise.resolve([])
+    }
+    const existing = window.speechSynthesis.getVoices()
+    if (existing.length > 0) return Promise.resolve(existing)
+
+    return new Promise((resolve) => {
+      let settled = false
+      const done = () => {
+        if (settled) return
+        settled = true
+        window.clearTimeout(timer)
+        try {
+          window.speechSynthesis.removeEventListener?.('voiceschanged', done)
+        } catch {
+          // Ignore environments without EventTarget methods
+        }
+        resolve(window.speechSynthesis.getVoices())
+      }
+      const timer = window.setTimeout(done, VOICES_LOAD_TIMEOUT_MS)
+      try {
+        window.speechSynthesis.addEventListener?.('voiceschanged', done)
+      } catch {
+        done()
+      }
+    })
+  }
+
+  private pickPreferredVoice(
+    voices: SpeechSynthesisVoice[],
+    langMode: LanguageMode,
+  ): SpeechSynthesisVoice | null {
     if (!voices.length) return null
 
     const target = LANGUAGE_LABELS[langMode].speechLang.toLowerCase()
@@ -342,26 +611,35 @@ class UltronSpeechEngine {
     if (langMode === 'hindi') {
       const hi = voices.find((v) => v.lang.toLowerCase().startsWith('hi'))
       if (hi) return hi
+      const enIn = voices.find((v) => v.lang.toLowerCase() === 'en-in')
+      if (enIn) return enIn
+    } else {
+      const enIn = voices.find((v) => v.lang.toLowerCase() === 'en-in')
+      if (enIn) return enIn
+      if (langMode === 'hinglish') {
+        const hi = voices.find((v) => v.lang.toLowerCase().startsWith('hi'))
+        if (hi) return hi
+      }
     }
-
-    const enIn = voices.find((v) => v.lang.toLowerCase() === 'en-in')
-    if (enIn) return enIn
 
     const enAny = voices.find((v) => v.lang.toLowerCase().startsWith('en'))
     return enAny || voices[0] || null
   }
 
-  private speakWithBrowserSynthesis(
+  private async speakWithBrowserSynthesis(
     cleanText: string,
     langMode: LanguageMode,
     playbackId: number,
-  ): Promise<void> {
-    return new Promise((resolve) => {
-      if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-        resolve()
-        return
-      }
+  ): Promise<BrowserSpeechResult> {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      console.warn('[ULTRON TTS] window.speechSynthesis is not supported in this browser.')
+      return { errorReason: 'Browser speech synthesis is unavailable.' }
+    }
 
+    const voices = await this.waitForVoices()
+    if (playbackId !== this.activePlaybackId) return {}
+
+    return await new Promise<BrowserSpeechResult>((resolve) => {
       try {
         window.speechSynthesis.cancel()
       } catch {
@@ -369,10 +647,16 @@ class UltronSpeechEngine {
       }
 
       let finished = false
+      let selectedVoiceName: string | undefined
+      let errorReason: string | undefined
+
       const finish = () => {
         if (finished) return
         finished = true
         this.synthSpeaking = false
+        if (this.activeCancelPlayback === onCancel) {
+          this.activeCancelPlayback = null
+        }
         if (this.leadInTimer !== null) {
           window.clearTimeout(this.leadInTimer)
           this.leadInTimer = null
@@ -381,20 +665,25 @@ class UltronSpeechEngine {
           window.clearTimeout(this.synthSafetyTimer)
           this.synthSafetyTimer = null
         }
-        resolve()
+        resolve({ voiceName: selectedVoiceName, errorReason })
       }
 
+      const onCancel = () => finish()
+      this.activeCancelPlayback = onCancel
+
       this.leadInTimer = window.setTimeout(() => {
+        this.leadInTimer = null
         if (playbackId !== this.activePlaybackId) {
           finish()
           return
         }
 
         const utterance = new SpeechSynthesisUtterance(cleanText)
-        const voice = this.pickPreferredVoice(langMode)
+        const voice = this.pickPreferredVoice(voices, langMode)
         if (voice) {
           utterance.voice = voice
           utterance.lang = voice.lang
+          selectedVoiceName = `${voice.name} (${voice.lang})`
         } else {
           utterance.lang = LANGUAGE_LABELS[langMode].speechLang
         }
@@ -406,78 +695,163 @@ class UltronSpeechEngine {
           this.synthStartedAt = performance.now()
         }
         utterance.onend = finish
-        utterance.onerror = finish
+        utterance.onerror = (event) => {
+          const code = event?.error
+          if (code && code !== 'canceled' && code !== 'interrupted') {
+            errorReason = `Browser TTS error: ${code}`
+            console.warn('[ULTRON TTS] speechSynthesis error:', code, event)
+          }
+          finish()
+        }
 
         // Hard safety timeout so app never stays stuck in SPEAKING...
         const estimatedMs = Math.max(8000, cleanText.length * 95 + 4000)
-        this.synthSafetyTimer = window.setTimeout(finish, estimatedMs)
+        this.synthSafetyTimer = window.setTimeout(() => {
+          if (!finished) {
+            console.warn('[ULTRON TTS] speechSynthesis safety timeout reached; resetting state.')
+          }
+          finish()
+        }, estimatedMs)
 
         try {
           this.synthSpeaking = true
           this.synthStartedAt = performance.now()
           window.speechSynthesis.speak(utterance)
-        } catch {
+          // Chrome workaround: speechSynthesis queue can occasionally remain paused
+          if (typeof window.speechSynthesis.resume === 'function') {
+            window.speechSynthesis.resume()
+          }
+        } catch (err) {
+          errorReason = formatPlaybackError(err, 'speechSynthesis.speak() threw an error.')
+          console.warn('[ULTRON TTS] speechSynthesis.speak() failed:', err)
           finish()
         }
       }, TTS_LEAD_IN_MS)
     })
   }
 
-  public async speak({ text, settings, onFallbackNotice }: SpeakOptions): Promise<void> {
+  public async speak({ text, settings, onFallbackNotice }: SpeakOptions): Promise<SpeakResult> {
     this.stop()
     const cleanText = sanitizeForSpeech(text)
-    if (!cleanText) return
+    if (!cleanText) return { provider: 'none' }
 
     const playbackId = this.activePlaybackId
     const apiKey = settings.elevenLabsApiKey.trim()
     const voiceId = settings.elevenLabsVoiceId.trim()
 
-    if (!apiKey || !voiceId) {
-      onFallbackNotice(
-        'Browser Voice Active',
-        'Add your ElevenLabs API key and Voice ID in Settings for studio multilingual voice.',
-      )
-      await this.speakWithBrowserSynthesis(cleanText, settings.languageMode, playbackId)
-      return
-    }
-
-    const controller = new AbortController()
-    this.abortController = controller
-    const timeoutId = window.setTimeout(() => controller.abort(), TTS_TIMEOUT_MS)
-
     try {
-      const audioData = await this.fetchElevenLabsAudio(cleanText, apiKey, voiceId, controller.signal)
+      if (!apiKey || !voiceId) {
+        const reason = 'Add your ElevenLabs API key and Voice ID in Settings for studio multilingual voice.'
+        console.info('[ULTRON TTS] No ElevenLabs key/voice configured — using browser speechSynthesis.')
+        onFallbackNotice('Browser Voice Active', reason)
+        const synthRes = await this.speakWithBrowserSynthesis(
+          cleanText,
+          settings.languageMode,
+          playbackId,
+        )
+        return {
+          provider: synthRes.errorReason ? 'none' : 'browser',
+          voiceName: synthRes.voiceName,
+          fallbackReason: synthRes.errorReason || reason,
+        }
+      }
+
+      const controller = new AbortController()
+      this.abortController = controller
+      const timeoutId = window.setTimeout(() => controller.abort(), TTS_TIMEOUT_MS)
+
+      let audioData: ArrayBuffer
+      try {
+        audioData = await this.fetchElevenLabsAudio(
+          cleanText,
+          apiKey,
+          voiceId,
+          controller.signal,
+        )
+      } catch (err) {
+        window.clearTimeout(timeoutId)
+        if (this.abortController === controller) {
+          this.abortController = null
+        }
+        if (playbackId !== this.activePlaybackId) return { provider: 'none' }
+
+        const { status, reason } = formatElevenLabsError(err)
+        console.warn('[ULTRON TTS] ElevenLabs failed, falling back to browser voice:', {
+          status,
+          reason,
+          error: err,
+        })
+        onFallbackNotice('Voice Fallback Active', `${reason} — switched to browser voice.`)
+        const synthRes = await this.speakWithBrowserSynthesis(
+          cleanText,
+          settings.languageMode,
+          playbackId,
+        )
+        if (synthRes.errorReason) {
+          onFallbackNotice('Voice Output Failed', `${reason}. ${synthRes.errorReason}`)
+        }
+        return {
+          provider: synthRes.errorReason ? 'none' : 'browser',
+          voiceName: synthRes.voiceName,
+          fallbackReason: reason,
+        }
+      }
+
       window.clearTimeout(timeoutId)
       if (this.abortController === controller) {
         this.abortController = null
       }
-      if (playbackId !== this.activePlaybackId) return
+      if (playbackId !== this.activePlaybackId) return { provider: 'none' }
 
-      const playedViaWebAudio = await this.playWithWebAudio(audioData, playbackId)
-      if (!playedViaWebAudio && playbackId === this.activePlaybackId) {
-        await this.playWithAudioElement(audioData, playbackId)
+      const webAudioResult = await this.playWithWebAudio(audioData, playbackId)
+      if (webAudioResult.ok) {
+        return {
+          provider: playbackId === this.activePlaybackId ? 'elevenlabs' : 'none',
+          voiceName: voiceId,
+        }
       }
-    } catch (err) {
-      window.clearTimeout(timeoutId)
-      if (this.abortController === controller) {
-        this.abortController = null
-      }
-      if (playbackId !== this.activePlaybackId) return
+      if (playbackId !== this.activePlaybackId) return { provider: 'none' }
 
-      const status = (err as { status?: number })?.status
-      let reason = 'ElevenLabs unavailable — switched to browser voice.'
-      if (status === 401 || status === 403) {
-        reason = 'ElevenLabs key invalid or unauthorized — switched to browser voice.'
-      } else if (status === 429) {
-        reason = 'ElevenLabs quota limit reached — switched to browser voice.'
-      } else if (err instanceof DOMException && err.name === 'AbortError') {
-        reason = 'ElevenLabs timed out — switched to browser voice.'
-      } else if (err instanceof Error && err.message) {
-        reason = `ElevenLabs fallback: ${err.message.slice(0, 90)}`
+      const audioElResult = await this.playWithAudioElement(audioData, playbackId)
+      if (audioElResult.ok) {
+        return {
+          provider: playbackId === this.activePlaybackId ? 'elevenlabs' : 'none',
+          voiceName: voiceId,
+        }
       }
+      if (playbackId !== this.activePlaybackId) return { provider: 'none' }
 
-      onFallbackNotice('Voice Fallback Active', reason)
-      await this.speakWithBrowserSynthesis(cleanText, settings.languageMode, playbackId)
+      const playbackReason =
+        audioElResult.reason || webAudioResult.reason || 'Browser blocked audio playback.'
+      console.warn(
+        '[ULTRON TTS] ElevenLabs audio playback blocked/failed, falling back to browser voice:',
+        {
+          webAudioReason: webAudioResult.reason,
+          audioElementReason: audioElResult.reason,
+        },
+      )
+      onFallbackNotice(
+        'Audio Playback Blocked',
+        `${playbackReason} Switching to browser voice.`,
+      )
+      const synthRes = await this.speakWithBrowserSynthesis(
+        cleanText,
+        settings.languageMode,
+        playbackId,
+      )
+      if (synthRes.errorReason) {
+        onFallbackNotice('Voice Output Failed', `${playbackReason} ${synthRes.errorReason}`)
+      }
+      return {
+        provider: synthRes.errorReason ? 'none' : 'browser',
+        voiceName: synthRes.voiceName,
+        fallbackReason: playbackReason,
+      }
+    } catch (unexpectedErr) {
+      const reason = formatPlaybackError(unexpectedErr, 'Unexpected voice playback error.')
+      console.warn('[ULTRON TTS] Unexpected error in speak():', unexpectedErr)
+      onFallbackNotice('Voice Output Error', reason)
+      return { provider: 'none', fallbackReason: reason }
     }
   }
 

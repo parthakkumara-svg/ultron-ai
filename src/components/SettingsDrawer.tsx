@@ -11,6 +11,7 @@ import {
   PlaySquare,
   RotateCcw,
   ShieldCheck,
+  Square,
   Trash2,
   Volume2,
   X,
@@ -29,6 +30,7 @@ interface SettingsDrawerProps {
   settings: UltronSettings
   messageCount: number
   wakeStatus: WakeStatus
+  testingVoice: boolean
   googleSession: GoogleAuthSession | null
   googleAuthLoading: boolean
   googleAuthError: string | null
@@ -36,6 +38,7 @@ interface SettingsDrawerProps {
   onUpdate: (patch: Partial<UltronSettings>) => void
   onResetPrompt: () => void
   onClearMemory: () => void
+  onTestVoice: () => void
   onConnectGoogle: () => void
   onDisconnectGoogle: () => void
 }
@@ -51,6 +54,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   settings,
   messageCount,
   wakeStatus,
+  testingVoice,
   googleSession,
   googleAuthLoading,
   googleAuthError,
@@ -58,6 +62,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   onUpdate,
   onResetPrompt,
   onClearMemory,
+  onTestVoice,
   onConnectGoogle,
   onDisconnectGoogle,
 }) => {
@@ -210,6 +215,29 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
               <p className="text-[10px] text-white/38">
                 Model: <span className="font-mono text-white/55">eleven_multilingual_v2</span> · Auto-falls back to browser speech if unset or out of quota.
               </p>
+              <button
+                type="button"
+                id="test-voice-btn"
+                onClick={onTestVoice}
+                aria-pressed={testingVoice}
+                className={`mt-1.5 inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[11px] font-medium transition-all ${
+                  testingVoice
+                    ? 'border-crimson-bright bg-crimson/28 text-white shadow-[0_0_14px_rgba(255,26,53,0.4)]'
+                    : 'border-white/15 bg-white/[0.04] text-white/85 hover:border-crimson/55 hover:bg-crimson/18 hover:text-white'
+                }`}
+              >
+                {testingVoice ? (
+                  <>
+                    <Square className="h-3 w-3 fill-current" />
+                    <span>Stop Voice Test</span>
+                  </>
+                ) : (
+                  <>
+                    <Volume2 className="h-3.5 w-3.5 text-crimson-core" />
+                    <span>Test Voice</span>
+                  </>
+                )}
+              </button>
             </div>
           </section>
 

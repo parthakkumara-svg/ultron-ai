@@ -1,5 +1,5 @@
 import { DEFAULT_SETTINGS, MAX_STORED_MESSAGES, STORAGE_KEYS } from '../constants/defaults'
-import type { ChatMessage, UltronSettings } from '../types/ultron'
+import type { ChatMessage, GoogleAuthSession, UltronSettings } from '../types/ultron'
 
 function isValidLanguageMode(value: unknown): value is UltronSettings['languageMode'] {
   return value === 'hinglish' || value === 'english' || value === 'hindi'
@@ -21,6 +21,8 @@ export function loadSettings(): UltronSettings {
         typeof parsed.elevenLabsApiKey === 'string' ? parsed.elevenLabsApiKey : '',
       elevenLabsVoiceId:
         typeof parsed.elevenLabsVoiceId === 'string' ? parsed.elevenLabsVoiceId : '',
+      googleClientId:
+        typeof parsed.googleClientId === 'string' ? parsed.googleClientId : '',
       systemPrompt:
         typeof parsed.systemPrompt === 'string' && parsed.systemPrompt.trim().length > 0
           ? parsed.systemPrompt
@@ -43,6 +45,48 @@ export function saveSettings(settings: UltronSettings): void {
     window.localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(settings))
   } catch {
     // Storage quota exceeded or disabled — ignore without crashing UI
+  }
+}
+
+export function loadGoogleSession(): GoogleAuthSession | null {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEYS.googleAuth)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<GoogleAuthSession>
+    if (
+      typeof parsed.accessToken !== 'string' ||
+      !parsed.accessToken ||
+      typeof parsed.expiresAt !== 'number'
+    ) {
+      return null
+    }
+    // Discard expired tokens (with 30s safety skew)
+    if (Date.now() >= parsed.expiresAt - 30000) {
+      window.localStorage.removeItem(STORAGE_KEYS.googleAuth)
+      return null
+    }
+    return {
+      accessToken: parsed.accessToken,
+      expiresAt: parsed.expiresAt,
+      email: typeof parsed.email === 'string' ? parsed.email : undefined,
+      name: typeof parsed.name === 'string' ? parsed.name : undefined,
+      picture: typeof parsed.picture === 'string' ? parsed.picture : undefined,
+      scope: typeof parsed.scope === 'string' ? parsed.scope : undefined,
+    }
+  } catch {
+    return null
+  }
+}
+
+export function saveGoogleSession(session: GoogleAuthSession | null): void {
+  try {
+    if (!session) {
+      window.localStorage.removeItem(STORAGE_KEYS.googleAuth)
+      return
+    }
+    window.localStorage.setItem(STORAGE_KEYS.googleAuth, JSON.stringify(session))
+  } catch {
+    // Ignore storage errors
   }
 }
 

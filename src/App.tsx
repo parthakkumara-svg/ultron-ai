@@ -103,10 +103,15 @@ export function App() {
         settings={engine.settings}
         messageCount={engine.messages.length}
         wakeStatus={engine.wakeStatus}
+        googleSession={engine.googleSession}
+        googleAuthLoading={engine.googleAuthLoading}
+        googleAuthError={engine.googleAuthError}
         onClose={() => setSettingsOpen(false)}
         onUpdate={engine.updateSettings}
         onResetPrompt={engine.resetSystemPrompt}
         onClearMemory={engine.handleClearMemory}
+        onConnectGoogle={engine.connectGoogle}
+        onDisconnectGoogle={engine.disconnectGoogle}
       />
 
       {/* Non-intrusive toasts & popup-blocker clickable fallback links */}

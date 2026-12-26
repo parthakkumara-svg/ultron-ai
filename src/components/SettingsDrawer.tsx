@@ -1,8 +1,13 @@
 import React, { useState } from 'react'
 import {
+  Calendar,
   Eye,
   EyeOff,
   KeyRound,
+  Loader2,
+  LogIn,
+  LogOut,
+  PlaySquare,
   RotateCcw,
   ShieldCheck,
   Trash2,
@@ -11,17 +16,27 @@ import {
 } from 'lucide-react'
 import { LANGUAGE_LABELS } from '../constants/defaults'
 import type { WakeStatus } from '../hooks/useUltronEngine'
-import type { LanguageMode, TonePreset, UltronSettings } from '../types/ultron'
+import type {
+  GoogleAuthSession,
+  LanguageMode,
+  TonePreset,
+  UltronSettings,
+} from '../types/ultron'
 
 interface SettingsDrawerProps {
   open: boolean
   settings: UltronSettings
   messageCount: number
   wakeStatus: WakeStatus
+  googleSession: GoogleAuthSession | null
+  googleAuthLoading: boolean
+  googleAuthError: string | null
   onClose: () => void
   onUpdate: (patch: Partial<UltronSettings>) => void
   onResetPrompt: () => void
   onClearMemory: () => void
+  onConnectGoogle: () => void
+  onDisconnectGoogle: () => void
 }
 
 const LANGUAGE_OPTIONS: LanguageMode[] = ['hinglish', 'english', 'hindi']
@@ -35,10 +50,15 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   settings,
   messageCount,
   wakeStatus,
+  googleSession,
+  googleAuthLoading,
+  googleAuthError,
   onClose,
   onUpdate,
   onResetPrompt,
   onClearMemory,
+  onConnectGoogle,
+  onDisconnectGoogle,
 }) => {
   const [showGeminiKey, setShowGeminiKey] = useState(false)
   const [showElevenKey, setShowElevenKey] = useState(false)
@@ -194,6 +214,117 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
 
           <hr className="border-white/8" />
 
+          {/* Google OAuth (Calendar & YouTube) */}
+          <section className="space-y-3.5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-[11px] font-medium tracking-[0.2em] text-crimson-core/90 uppercase">
+                <Calendar className="h-3.5 w-3.5" />
+                <span>Google Workspace</span>
+              </div>
+              {googleSession && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.12em] text-emerald-300">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                  Connected
+                </span>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="google-client-id"
+                className="block text-xs font-medium text-white/80"
+              >
+                Google OAuth Client ID
+              </label>
+              <input
+                id="google-client-id"
+                type="text"
+                value={settings.googleClientId}
+                onChange={(e) => onUpdate({ googleClientId: e.target.value })}
+                placeholder="123456789-abc.apps.googleusercontent.com"
+                autoComplete="off"
+                spellCheck={false}
+                className="w-full rounded-xl border border-white/12 bg-black/55 px-3.5 py-2.5 font-mono text-[11px] text-white placeholder:text-white/25 transition-colors focus:border-crimson/65 focus:outline-none focus:ring-1 focus:ring-crimson/40"
+              />
+              <p className="text-[10px] leading-relaxed text-white/38">
+                Add{' '}
+                <span className="font-mono text-white/55">
+                  {typeof window !== 'undefined' ? window.location.origin : 'https://your-app.vercel.app'}
+                </span>{' '}
+                to Authorized JavaScript origins in Google Cloud Console and enable Calendar API &amp; YouTube Data API v3.
+              </p>
+            </div>
+
+            {googleSession ? (
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-400/25 bg-emerald-950/20 px-3.5 py-2.5">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  {googleSession.picture ? (
+                    <img
+                      src={googleSession.picture}
+                      alt={googleSession.name || googleSession.email || 'Google account'}
+                      className="h-8 w-8 shrink-0 rounded-full border border-white/15 object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-emerald-400/35 bg-emerald-500/20 text-xs font-semibold text-emerald-200">
+                      {(googleSession.name || googleSession.email || 'G')[0].toUpperCase()}
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-medium text-white">
+                      {googleSession.name || 'Google Account'}
+                    </div>
+                    {googleSession.email && (
+                      <div className="truncate text-[10px] text-white/55">{googleSession.email}</div>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  id="google-signout-btn"
+                  onClick={onDisconnectGoogle}
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-white/15 bg-white/5 px-2.5 py-1.5 text-[11px] font-medium text-white/80 transition-colors hover:border-crimson/55 hover:bg-crimson/20 hover:text-white"
+                >
+                  <LogOut className="h-3 w-3" />
+                  Sign out
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                id="google-signin-btn"
+                onClick={onConnectGoogle}
+                disabled={googleAuthLoading}
+                className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-crimson/45 bg-crimson/15 px-4 py-2.5 text-xs font-medium text-white transition-all hover:border-crimson-bright hover:bg-crimson/28 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {googleAuthLoading ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <LogIn className="h-3.5 w-3.5" />
+                )}
+                <span>{googleAuthLoading ? 'Signing in...' : 'Sign in with Google'}</span>
+              </button>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2 text-[10px] text-white/45">
+              <span className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/[0.03] px-2 py-0.5">
+                <Calendar className="h-3 w-3 text-crimson-core/80" />
+                Calendar (read/create)
+              </span>
+              <span className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/[0.03] px-2 py-0.5">
+                <PlaySquare className="h-3 w-3 text-crimson-core/80" />
+                YouTube v3 (stats/search)
+              </span>
+            </div>
+
+            {googleAuthError && (
+              <p className="rounded-lg border border-crimson/40 bg-crimson/12 px-3 py-2 text-[11px] leading-relaxed text-rose-100">
+                {googleAuthError}
+              </p>
+            )}
+          </section>
+
+          <hr className="border-white/8" />
+
           {/* Voice & Language Controls */}
           <section className="space-y-4">
             <div className="space-y-2">
@@ -311,7 +442,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
             <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-crimson-core/80" />
             <span>
               Zero hardcoded keys. All credentials remain locally in your browser&apos;s{' '}
-              <span className="font-mono text-white/65">localStorage</span> and are sent directly to Gemini and ElevenLabs.
+              <span className="font-mono text-white/65">localStorage</span> and are sent directly to Gemini, ElevenLabs, and Google APIs.
             </span>
           </div>
         </div>

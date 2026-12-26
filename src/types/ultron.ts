@@ -8,10 +8,57 @@ export interface UltronSettings {
   geminiApiKey: string
   elevenLabsApiKey: string
   elevenLabsVoiceId: string
+  googleClientId: string
   systemPrompt: string
   languageMode: LanguageMode
   tonePreset: TonePreset
   wakeWordEnabled: boolean
+}
+
+export interface GoogleAuthSession {
+  accessToken: string
+  expiresAt: number
+  email?: string
+  name?: string
+  picture?: string
+  scope?: string
+}
+
+export interface GoogleCalendarEventItem {
+  id: string
+  summary: string
+  start: string
+  end?: string
+  location?: string
+  htmlLink?: string
+}
+
+export interface YouTubeChannelStats {
+  id: string
+  title: string
+  subscriberCount: string
+  viewCount: string
+  videoCount: string
+  customUrl?: string
+  channelUrl: string
+  thumbnailUrl?: string
+}
+
+export interface YouTubeVideoResult {
+  videoId: string
+  title: string
+  channelTitle: string
+  url: string
+  publishedAt: string
+  thumbnailUrl?: string
+}
+
+export interface ActionResultData {
+  kind: 'calendar_events' | 'calendar_created' | 'youtube_channel' | 'youtube_search'
+  events?: GoogleCalendarEventItem[]
+  createdEvent?: GoogleCalendarEventItem
+  channel?: YouTubeChannelStats
+  videos?: YouTubeVideoResult[]
 }
 
 export type UltronAction =
@@ -25,6 +72,29 @@ export type UltronAction =
       minutes: number
       label: string
     }
+  | {
+      type: 'calendar_list'
+      days: number
+      todayOnly?: boolean
+      query?: string
+    }
+  | {
+      type: 'calendar_create'
+      summary: string
+      start: string
+      durationMinutes: number
+      description?: string
+      location?: string
+    }
+  | {
+      type: 'youtube_channel_stats'
+      query?: string
+    }
+  | {
+      type: 'youtube_search'
+      query: string
+      maxResults: number
+    }
 
 export interface ChatMessage {
   id: string
@@ -32,6 +102,7 @@ export interface ChatMessage {
   text: string
   timestamp: number
   action?: UltronAction
+  resultData?: ActionResultData
   modelUsed?: string
 }
 

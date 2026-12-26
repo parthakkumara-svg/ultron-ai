@@ -3,6 +3,13 @@ import { DEFAULT_SYSTEM_PROMPT, LANGUAGE_LABELS, MAX_STORED_MESSAGES } from '../
 import { parseGeminiResponse } from '../services/actionParser'
 import { GeminiError, generateUltronReply } from '../services/gemini'
 import {
+  GoogleApiError,
+  isSessionValid,
+  signInWithGoogle,
+  signOutFromGoogle,
+} from '../services/googleAuth'
+import { createCalendarEvent, listUpcomingCalendarEvents } from '../services/googleCalendar'
+import {
   getSpeechRecognitionCtor,
   isSpeechRecognitionSupported,
   mapSpeechError,
@@ -11,16 +18,21 @@ import {
 } from '../services/speech'
 import {
   clearMessages,
+  loadGoogleSession,
   loadMessages,
   loadSettings,
+  saveGoogleSession,
   saveMessages,
   saveSettings,
 } from '../services/storage'
 import { ttsEngine } from '../services/tts'
+import { getYouTubeChannelStats, searchYouTubeVideos } from '../services/youtube'
 import type {
+  ActionResultData,
   ActiveTimer,
   AssistantState,
   ChatMessage,
+  GoogleAuthSession,
   ToastItem,
   UltronAction,
   UltronSettings,
@@ -37,6 +49,11 @@ const WAKE_RESTART_DELAY_MS = 300
 export function useUltronEngine() {
   const [settings, setSettings] = useState<UltronSettings>(() => loadSettings())
   const [messages, setMessages] = useState<ChatMessage[]>(() => loadMessages())
+  const [googleSession, setGoogleSession] = useState<GoogleAuthSession | null>(() =>
+    loadGoogleSession(),
+  )
+  const [googleAuthLoading, setGoogleAuthLoading] = useState(false)
+  const [googleAuthError, setGoogleAuthError] = useState<string | null>(null)
   const [assistantState, setAssistantState] = useState<AssistantState>('IDLE')
   const [liveTranscript, setLiveTranscript] = useState('')
   const [retryStatus, setRetryStatus] = useState<string | null>(null)
@@ -50,6 +67,7 @@ export function useUltronEngine() {
   const stateRef = useRef<AssistantState>('IDLE')
   const settingsRef = useRef<UltronSettings>(settings)
   const messagesRef = useRef<ChatMessage[]>(messages)
+  const googleSessionRef = useRef<GoogleAuthSession | null>(googleSession)
   const commandRecRef = useRef<SpeechRecognitionInstance | null>(null)
   const commandSessionIdRef = useRef(0)
   const wakeRecRef = useRef<SpeechRecognitionInstance | null>(null)
@@ -83,6 +101,11 @@ export function useUltronEngine() {
     messagesRef.current = messages
     saveMessages(messages)
   }, [messages])
+
+  useEffect(() => {
+    googleSessionRef.current = googleSession
+    saveGoogleSession(googleSession)
+  }, [googleSession])
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id))
@@ -219,8 +242,16 @@ export function useUltronEngine() {
       if (action.type === 'open_url') {
         let popupBlocked = false
         try {
-          const opened = window.open(action.url, '_blank', 'noopener,noreferrer')
-          if (!opened || opened.closed || typeof opened.closed === 'undefined') {
+          // Do not pass 'noopener' in windowFeatures because spec makes window.open return null
+          // even when the tab actually opened. Sever opener manually instead.
+          const opened = window.open(action.url, '_blank')
+          if (opened && !opened.closed) {
+            try {
+              opened.opener = null
+            } catch {
+              // Ignore cross-origin opener restriction
+            }
+          } else {
             popupBlocked = true
           }
         } catch {
@@ -230,23 +261,150 @@ export function useUltronEngine() {
         if (popupBlocked) {
           pushToast({
             kind: 'action',
-            title: 'Popup Blocked',
-            message: 'Browser blocked the new tab.',
-            actionLabel: `Click to open ${action.label}`,
+            title: 'Pop-up Blocked',
+            message: `Your browser blocked opening ${action.label} automatically. Tap the button below to open it.`,
+            actionLabel: `Open ${action.label}`,
             actionUrl: action.url,
-            durationMs: 20000,
+            durationMs: 0,
           })
         } else {
           pushToast({
             kind: 'info',
             title: `Opened ${action.label}`,
             message: action.url,
-            durationMs: 4200,
+            actionLabel: `Open ${action.label} again`,
+            actionUrl: action.url,
+            durationMs: 6500,
           })
         }
       }
     },
     [pushToast, startTimer],
+  )
+
+  const runGoogleAction = useCallback(
+    async (
+      action: Extract<
+        UltronAction,
+        { type: 'calendar_list' | 'calendar_create' | 'youtube_channel_stats' | 'youtube_search' }
+      >,
+    ): Promise<{ spokenText: string; resultData?: ActionResultData }> => {
+      const session = googleSessionRef.current
+      if (!isSessionValid(session)) {
+        if (session) {
+          setGoogleSession(null)
+        }
+        const message = settingsRef.current.googleClientId.trim()
+          ? 'Your Google session is disconnected or expired. Open Settings and click Sign in with Google.'
+          : 'Google is not connected yet. Open Settings, enter your Google Client ID, and click Sign in with Google.'
+        pushToast({
+          kind: 'warning',
+          title: 'Google Sign-In Required',
+          message,
+          durationMs: 7500,
+        })
+        return { spokenText: message }
+      }
+
+      try {
+        if (action.type === 'calendar_list') {
+          const { events, spokenSummary } = await listUpcomingCalendarEvents(session.accessToken, {
+            days: action.days,
+            todayOnly: action.todayOnly,
+            query: action.query,
+          })
+          return {
+            spokenText: spokenSummary,
+            resultData: { kind: 'calendar_events', events },
+          }
+        }
+
+        if (action.type === 'calendar_create') {
+          const { event, spokenSummary } = await createCalendarEvent(session.accessToken, {
+            summary: action.summary,
+            start: action.start,
+            durationMinutes: action.durationMinutes,
+            description: action.description,
+            location: action.location,
+          })
+          pushToast({
+            kind: 'success',
+            title: 'Calendar Event Created',
+            message: `${event.summary} · ${event.start}`,
+            actionLabel: event.htmlLink ? 'View in Calendar' : undefined,
+            actionUrl: event.htmlLink,
+            durationMs: 8000,
+          })
+          return {
+            spokenText: spokenSummary,
+            resultData: { kind: 'calendar_created', createdEvent: event },
+          }
+        }
+
+        if (action.type === 'youtube_channel_stats') {
+          const { channel, spokenSummary } = await getYouTubeChannelStats(
+            session.accessToken,
+            action.query,
+          )
+          pushToast({
+            kind: 'info',
+            title: channel.title,
+            message: `${channel.subscriberCount} subs · ${channel.viewCount} views · ${channel.videoCount} videos`,
+            actionLabel: 'Open Channel',
+            actionUrl: channel.channelUrl,
+            durationMs: 8500,
+          })
+          return {
+            spokenText: spokenSummary,
+            resultData: { kind: 'youtube_channel', channel },
+          }
+        }
+
+        const { videos, spokenSummary } = await searchYouTubeVideos(
+          session.accessToken,
+          action.query,
+          action.maxResults,
+        )
+        if (videos.length > 0) {
+          pushToast({
+            kind: 'info',
+            title: `YouTube: ${action.query}`,
+            message: `Top hit: ${videos[0].title}`,
+            actionLabel: 'Watch Top Result',
+            actionUrl: videos[0].url,
+            durationMs: 8500,
+          })
+        }
+        return {
+          spokenText: spokenSummary,
+          resultData: { kind: 'youtube_search', videos },
+        }
+      } catch (err) {
+        if (err instanceof GoogleApiError) {
+          if (err.needsReauth) {
+            setGoogleSession(null)
+            setGoogleAuthError(err.userMessage)
+          }
+          pushToast({
+            kind: 'error',
+            title: 'Google API Error',
+            message: err.userMessage,
+            durationMs: 7500,
+          })
+          return { spokenText: err.userMessage }
+        }
+        const fallback =
+          err instanceof Error ? err.message : 'Could not complete the Google API request.'
+        pushToast({
+          kind: 'error',
+          title: 'Google API Error',
+          message: fallback,
+          durationMs: 6500,
+        })
+        return { spokenText: fallback }
+      }
+    },
+    [pushToast],
   )
 
   // Countdown tick loop + completion chime & voice alert
@@ -354,16 +512,6 @@ export function useUltronEngine() {
 
         const parsed = parseGeminiResponse(result.rawText, prompt)
 
-        const modelMessage: ChatMessage = {
-          id: makeId('msg-m'),
-          role: 'model',
-          text: parsed.displayText,
-          timestamp: Date.now(),
-          action: parsed.action ?? undefined,
-          modelUsed: result.modelUsed,
-        }
-        setMessages((prev) => [...prev, modelMessage].slice(-MAX_STORED_MESSAGES))
-
         if (parsed.actionParseWarning) {
           pushToast({
             kind: 'warning',
@@ -373,16 +521,44 @@ export function useUltronEngine() {
           })
         }
 
+        let finalDisplayText = parsed.displayText
+        let finalSpeechText = parsed.speechText
+        let resultData: ActionResultData | undefined
+
         if (parsed.action) {
-          executeAction(parsed.action)
+          if (
+            parsed.action.type === 'calendar_list' ||
+            parsed.action.type === 'calendar_create' ||
+            parsed.action.type === 'youtube_channel_stats' ||
+            parsed.action.type === 'youtube_search'
+          ) {
+            const googleResult = await runGoogleAction(parsed.action)
+            if (myTurnId !== turnIdRef.current) return
+            finalDisplayText = googleResult.spokenText
+            finalSpeechText = googleResult.spokenText
+            resultData = googleResult.resultData
+          } else {
+            executeAction(parsed.action)
+          }
         }
+
+        const modelMessage: ChatMessage = {
+          id: makeId('msg-m'),
+          role: 'model',
+          text: finalDisplayText,
+          timestamp: Date.now(),
+          action: parsed.action ?? undefined,
+          resultData,
+          modelUsed: result.modelUsed,
+        }
+        setMessages((prev) => [...prev, modelMessage].slice(-MAX_STORED_MESSAGES))
 
         stateRef.current = 'SPEAKING'
         setAssistantState('SPEAKING')
         setLiveTranscript('')
 
         await ttsEngine.speak({
-          text: parsed.speechText,
+          text: finalSpeechText,
           settings: settingsRef.current,
           onFallbackNotice: (title, message) => {
             pushToast({
@@ -425,7 +601,7 @@ export function useUltronEngine() {
         }
       }
     },
-    [executeAction, pushToast, scheduleWakeRestart, stopWakeListener],
+    [executeAction, pushToast, runGoogleAction, scheduleWakeRestart, stopWakeListener],
   )
 
   const startCommandListener = useCallback(() => {
@@ -839,9 +1015,58 @@ export function useUltronEngine() {
     setTimers((prev) => prev.filter((t) => t.id !== id))
   }, [])
 
+  const connectGoogle = useCallback(async () => {
+    setGoogleAuthError(null)
+    setGoogleAuthLoading(true)
+    try {
+      const session = await signInWithGoogle(settingsRef.current.googleClientId)
+      setGoogleSession(session)
+      pushToast({
+        kind: 'success',
+        title: 'Google Connected',
+        message: session.email
+          ? `Signed in as ${session.email} (Calendar & YouTube ready).`
+          : 'Google Calendar & YouTube APIs are now connected.',
+        durationMs: 5000,
+      })
+    } catch (err) {
+      const message =
+        err instanceof GoogleApiError
+          ? err.userMessage
+          : err instanceof Error
+            ? err.message
+            : 'Google Sign-In failed.'
+      setGoogleAuthError(message)
+      pushToast({
+        kind: 'error',
+        title: 'Google Sign-In Failed',
+        message,
+        durationMs: 6500,
+      })
+    } finally {
+      setGoogleAuthLoading(false)
+    }
+  }, [pushToast])
+
+  const disconnectGoogle = useCallback(async () => {
+    const current = googleSessionRef.current
+    setGoogleSession(null)
+    setGoogleAuthError(null)
+    await signOutFromGoogle(current)
+    pushToast({
+      kind: 'info',
+      title: 'Google Disconnected',
+      message: 'Signed out and cleared local Google access token.',
+      durationMs: 3600,
+    })
+  }, [pushToast])
+
   return {
     settings,
     messages,
+    googleSession: isSessionValid(googleSession) ? googleSession : null,
+    googleAuthLoading,
+    googleAuthError,
     assistantState,
     liveTranscript,
     retryStatus,
@@ -856,6 +1081,8 @@ export function useUltronEngine() {
     updateSettings,
     resetSystemPrompt,
     handleClearMemory,
+    connectGoogle,
+    disconnectGoogle,
     dismissToast,
     clearInlineError,
     toggleTimerPause,

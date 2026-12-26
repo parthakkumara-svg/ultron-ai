@@ -15,7 +15,8 @@ A futuristic, crimson-obsidian AI voice assistant web application built with **R
   - Sends system instructions + last 12 messages from `localStorage`.
   - Defensive `try/catch` extractor for `<<ACTION>>{...}<<END>>` tags — malformed JSON, truncated tags, or unsafe URLs never crash or leak to speech.
   - Smart actions: YouTube search/play, ChatGPT, Google search, and floating countdown/Pomodoro timers with audio + voice alerts.
-  - Graceful popup-blocker toast fallback (`Click to open [label]`).
+  - **Google OAuth (Calendar & YouTube Data API v3)**: Enter your Google OAuth Client ID in Settings (`localStorage`), sign in directly from the browser, read/create Google Calendar events, and query YouTube channel stats or video search results by voice.
+  - Graceful sticky pop-up blocker fallback button (`Open [label]`) whenever the browser blocks automatic new tabs.
 - **ElevenLabs Multilingual TTS**:
   - Uses `/v1/text-to-speech/{voice_id}` with `eleven_multilingual_v2`.
   - Strips markdown, emojis, code, and action tags prior to synthesis.

@@ -62,9 +62,13 @@ export const ToastContainer: React.FC<ToastContainerProps> = ({ toasts, onDismis
                   target="_blank"
                   rel="noopener noreferrer"
                   onClick={() => onDismiss(toast.id)}
-                  className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-crimson-bright/65 bg-crimson/25 px-3 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-crimson/40"
+                  className={`mt-2.5 inline-flex items-center justify-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold text-white transition-all ${
+                    toast.kind === 'action'
+                      ? 'w-full border-crimson-bright bg-crimson/85 shadow-[0_0_20px_rgba(255,26,53,0.45)] hover:bg-crimson'
+                      : 'border-crimson-bright/65 bg-crimson/25 hover:bg-crimson/40'
+                  }`}
                 >
-                  <ExternalLink className="h-3.5 w-3.5" />
+                  <ExternalLink className="h-3.5 w-3.5 shrink-0" />
                   <span>{toast.actionLabel}</span>
                 </a>
               )}

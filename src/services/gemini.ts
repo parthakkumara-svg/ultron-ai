@@ -59,9 +59,28 @@ function buildConversationContents(history: ChatMessage[], userPrompt: string): 
   return contents
 }
 
+function getLocalIsoWithOffset(date: Date): string {
+  const pad = (n: number) => String(Math.floor(Math.abs(n))).padStart(2, '0')
+  const offsetMin = -date.getTimezoneOffset()
+  const sign = offsetMin >= 0 ? '+' : '-'
+  const offsetHours = pad(offsetMin / 60)
+  const offsetMins = pad(offsetMin % 60)
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}${sign}${offsetHours}:${offsetMins}`
+}
+
 function buildSystemInstruction(settings: UltronSettings): string {
+  const now = new Date()
+  let timeZone = 'Asia/Kolkata'
+  try {
+    timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || timeZone
+  } catch {
+    // Keep fallback timezone
+  }
+  const timeContext = `Current local date/time: ${getLocalIsoWithOffset(now)} (${now.toLocaleDateString(undefined, { weekday: 'long' })}, timezone: ${timeZone}).`
+
   return [
     settings.systemPrompt.trim(),
+    timeContext,
     LANGUAGE_DIRECTIVES[settings.languageMode],
     TONE_DIRECTIVES[settings.tonePreset],
   ].join('\n\n')

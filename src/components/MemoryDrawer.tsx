@@ -137,10 +137,10 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
                         href={msg.action.url}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-crimson/35 bg-black/45 px-2.5 py-1 text-[11px] font-medium text-crimson-core transition-colors hover:border-crimson-bright hover:text-white"
+                        className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-crimson/45 bg-crimson/15 px-2.5 py-1.5 text-[11px] font-medium text-white transition-colors hover:border-crimson-bright hover:bg-crimson/30"
                       >
                         <ExternalLink className="h-3 w-3" />
-                        <span>{msg.action.label}</span>
+                        <span>Open {msg.action.label}</span>
                       </a>
                     )}
 
@@ -152,6 +152,119 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
                         </span>
                       </div>
                     )}
+
+                    {msg.resultData?.kind === 'calendar_events' &&
+                      msg.resultData.events &&
+                      msg.resultData.events.length > 0 && (
+                        <div className="mt-2.5 space-y-1.5">
+                          {msg.resultData.events.map((evt) => (
+                            <div
+                              key={evt.id}
+                              className="rounded-lg border border-white/10 bg-black/45 px-2.5 py-1.5 text-[11px]"
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <span className="font-medium text-white/90">{evt.summary}</span>
+                                {evt.htmlLink && (
+                                  <a
+                                    href={evt.htmlLink}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    aria-label={`Open ${evt.summary} in Google Calendar`}
+                                    className="shrink-0 text-crimson-core hover:text-white"
+                                  >
+                                    <ExternalLink className="h-3 w-3" />
+                                  </a>
+                                )}
+                              </div>
+                              <p className="mt-0.5 text-[10px] text-white/50">
+                                {evt.start}
+                                {evt.location ? ` · ${evt.location}` : ''}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                    {msg.resultData?.kind === 'calendar_created' && msg.resultData.createdEvent && (
+                      <div className="mt-2.5 rounded-lg border border-emerald-400/25 bg-emerald-950/25 px-2.5 py-2 text-[11px]">
+                        <div className="font-medium text-emerald-200">
+                          {msg.resultData.createdEvent.summary}
+                        </div>
+                        <div className="mt-0.5 text-[10px] text-white/60">
+                          {msg.resultData.createdEvent.start}
+                        </div>
+                        {msg.resultData.createdEvent.htmlLink && (
+                          <a
+                            href={msg.resultData.createdEvent.htmlLink}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="mt-1.5 inline-flex items-center gap-1 text-[10px] font-medium text-emerald-300 hover:text-white"
+                          >
+                            <ExternalLink className="h-3 w-3" />
+                            <span>View in Google Calendar</span>
+                          </a>
+                        )}
+                      </div>
+                    )}
+
+                    {msg.resultData?.kind === 'youtube_channel' && msg.resultData.channel && (
+                      <div className="mt-2.5 rounded-lg border border-crimson/30 bg-black/50 p-2.5 text-[11px]">
+                        <div className="flex items-center gap-2.5">
+                          {msg.resultData.channel.thumbnailUrl && (
+                            <img
+                              src={msg.resultData.channel.thumbnailUrl}
+                              alt={msg.resultData.channel.title}
+                              className="h-8 w-8 rounded-full border border-white/15 object-cover"
+                            />
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate font-semibold text-white">
+                              {msg.resultData.channel.title}
+                            </div>
+                            <div className="mt-0.5 font-mono text-[10px] text-crimson-core">
+                              {msg.resultData.channel.subscriberCount} subs ·{' '}
+                              {msg.resultData.channel.viewCount} views ·{' '}
+                              {msg.resultData.channel.videoCount} vids
+                            </div>
+                          </div>
+                        </div>
+                        <a
+                          href={msg.resultData.channel.channelUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="mt-2 inline-flex items-center gap-1 text-[10px] font-medium text-crimson-core hover:text-white"
+                        >
+                          <ExternalLink className="h-3 w-3" />
+                          <span>Open Channel</span>
+                        </a>
+                      </div>
+                    )}
+
+                    {msg.resultData?.kind === 'youtube_search' &&
+                      msg.resultData.videos &&
+                      msg.resultData.videos.length > 0 && (
+                        <div className="mt-2.5 space-y-1.5">
+                          {msg.resultData.videos.map((video) => (
+                            <a
+                              key={video.videoId}
+                              href={video.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="flex items-center gap-2 rounded-lg border border-white/10 bg-black/45 px-2.5 py-1.5 text-[11px] transition-colors hover:border-crimson/45 hover:bg-crimson/10"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate font-medium text-white/90">
+                                  {video.title}
+                                </div>
+                                <div className="truncate text-[10px] text-white/50">
+                                  {video.channelTitle}
+                                </div>
+                              </div>
+                              <ExternalLink className="h-3 w-3 shrink-0 text-crimson-core" />
+                            </a>
+                          ))}
+                        </div>
+                      )}
                   </div>
                   <span className="mt-1 px-1 font-mono text-[9px] text-white/32">
                     {isUser ? 'YOU' : `ULTRON${msg.modelUsed ? ` · ${msg.modelUsed.replace('gemini-', '')}` : ''}`}{' '}

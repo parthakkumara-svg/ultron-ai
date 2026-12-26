@@ -78,6 +78,87 @@ function validateActionPayload(raw: unknown): UltronAction | null {
     }
   }
 
+  if (actionType === 'calendar_list') {
+    const rawDays =
+      typeof record.days === 'number'
+        ? record.days
+        : typeof record.days === 'string'
+          ? Number.parseInt(record.days, 10)
+          : 7
+    const days = Number.isFinite(rawDays) ? Math.min(Math.max(rawDays, 1), 30) : 7
+    const todayOnly = Boolean(record.todayOnly)
+    const query =
+      typeof record.query === 'string' && record.query.trim()
+        ? record.query.trim().slice(0, 80)
+        : undefined
+    return {
+      type: 'calendar_list',
+      days,
+      todayOnly,
+      query,
+    }
+  }
+
+  if (actionType === 'calendar_create') {
+    if (typeof record.summary !== 'string' || !record.summary.trim()) return null
+    if (typeof record.start !== 'string' || !record.start.trim()) return null
+
+    const parsedStart = new Date(record.start.trim())
+    if (Number.isNaN(parsedStart.getTime())) return null
+
+    const rawDuration =
+      typeof record.durationMinutes === 'number'
+        ? record.durationMinutes
+        : typeof record.durationMinutes === 'string'
+          ? Number.parseInt(record.durationMinutes, 10)
+          : 60
+    const durationMinutes = Number.isFinite(rawDuration)
+      ? Math.min(Math.max(rawDuration, 5), 480)
+      : 60
+
+    return {
+      type: 'calendar_create',
+      summary: record.summary.trim().slice(0, 120),
+      start: record.start.trim(),
+      durationMinutes,
+      description:
+        typeof record.description === 'string' && record.description.trim()
+          ? record.description.trim().slice(0, 300)
+          : undefined,
+      location:
+        typeof record.location === 'string' && record.location.trim()
+          ? record.location.trim().slice(0, 120)
+          : undefined,
+    }
+  }
+
+  if (actionType === 'youtube_channel_stats') {
+    const query =
+      typeof record.query === 'string' && record.query.trim()
+        ? record.query.trim().slice(0, 80)
+        : undefined
+    return {
+      type: 'youtube_channel_stats',
+      query,
+    }
+  }
+
+  if (actionType === 'youtube_search') {
+    if (typeof record.query !== 'string' || !record.query.trim()) return null
+    const rawMax =
+      typeof record.maxResults === 'number'
+        ? record.maxResults
+        : typeof record.maxResults === 'string'
+          ? Number.parseInt(record.maxResults, 10)
+          : 5
+    const maxResults = Number.isFinite(rawMax) ? Math.min(Math.max(rawMax, 1), 8) : 5
+    return {
+      type: 'youtube_search',
+      query: record.query.trim().slice(0, 100),
+      maxResults,
+    }
+  }
+
   return null
 }
 
@@ -237,11 +318,31 @@ export function parseGeminiResponse(rawText: string, userPrompt = ''): ParsedGem
   const display = cleanDisplayText(rawText)
   const speech = sanitizeForSpeech(display)
 
-  const fallbackText = extractedAction
-    ? extractedAction.type === 'open_url'
-      ? `Opening ${extractedAction.label}.`
-      : `Starting ${extractedAction.label} for ${extractedAction.minutes} minutes.`
-    : 'Done.'
+  let fallbackText = 'Done.'
+  if (extractedAction) {
+    switch (extractedAction.type) {
+      case 'open_url':
+        fallbackText = `Opening ${extractedAction.label}.`
+        break
+      case 'start_timer':
+        fallbackText = `Starting ${extractedAction.label} for ${extractedAction.minutes} minutes.`
+        break
+      case 'calendar_list':
+        fallbackText = 'Checking your Google Calendar.'
+        break
+      case 'calendar_create':
+        fallbackText = `Scheduling ${extractedAction.summary}.`
+        break
+      case 'youtube_channel_stats':
+        fallbackText = extractedAction.query
+          ? `Fetching YouTube stats for ${extractedAction.query}.`
+          : 'Fetching your YouTube channel stats.'
+        break
+      case 'youtube_search':
+        fallbackText = `Searching YouTube for ${extractedAction.query}.`
+        break
+    }
+  }
 
   return {
     displayText: display || fallbackText,

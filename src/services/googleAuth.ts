@@ -109,6 +109,12 @@ export function isSessionValid(session: GoogleAuthSession | null): session is Go
   return Date.now() < session.expiresAt - 30000
 }
 
+export function hasGoogleScope(session: GoogleAuthSession | null, requiredScope: string): boolean {
+  if (!isSessionValid(session)) return false
+  if (!session.scope) return true // Fall back to server-side check if scope string was omitted
+  return session.scope.split(/\s+/).includes(requiredScope)
+}
+
 async function fetchGoogleUserProfile(accessToken: string): Promise<{
   email?: string
   name?: string

@@ -7,6 +7,7 @@ import {
   Loader2,
   LogIn,
   LogOut,
+  Mail,
   PlaySquare,
   RotateCcw,
   ShieldCheck,
@@ -251,7 +252,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                 <span className="font-mono text-white/55">
                   {typeof window !== 'undefined' ? window.location.origin : 'https://your-app.vercel.app'}
                 </span>{' '}
-                to Authorized JavaScript origins in Google Cloud Console and enable Calendar API &amp; YouTube Data API v3.
+                to Authorized JavaScript origins in Google Cloud Console and enable Calendar API, YouTube Data API v3, &amp; Gmail API.
               </p>
             </div>
 
@@ -313,6 +314,10 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
               <span className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/[0.03] px-2 py-0.5">
                 <PlaySquare className="h-3 w-3 text-crimson-core/80" />
                 YouTube v3 (stats/search)
+              </span>
+              <span className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/[0.03] px-2 py-0.5">
+                <Mail className="h-3 w-3 text-crimson-core/80" />
+                Gmail (read-only)
               </span>
             </div>
 

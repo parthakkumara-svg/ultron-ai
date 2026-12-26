@@ -9,6 +9,7 @@ export const STORAGE_KEYS = {
 export const GOOGLE_OAUTH_SCOPES = [
   'https://www.googleapis.com/auth/calendar.events',
   'https://www.googleapis.com/auth/youtube.readonly',
+  'https://www.googleapis.com/auth/gmail.readonly',
   'openid',
   'email',
   'profile',
@@ -19,7 +20,7 @@ export const GEMINI_MODELS = ['gemini-3.8-flash'] as const
 export const MAX_CONTEXT_MESSAGES = 12
 export const MAX_STORED_MESSAGES = 80
 export const TTS_LEAD_IN_MS = 150
-export const REQUEST_TIMEOUT_MS = 22000
+export const REQUEST_TIMEOUT_MS = 25000
 export const TTS_TIMEOUT_MS = 18000
 
 export const DEFAULT_SYSTEM_PROMPT = `You are ULTRON — a sharp, futuristic, hyper-capable personal AI voice assistant.
@@ -32,7 +33,7 @@ Language & tone adaptation:
 - Never sound robotic or repeat boilerplate disclaimers.
 
 Action protocol (CRITICAL):
-Whenever the user asks you to open a website, play/search something on YouTube, search Google, open ChatGPT, set a timer/Pomodoro, check/create a Google Calendar event, or fetch YouTube channel stats / video search results via API, append EXACTLY ONE action block at the very end of your reply using this strict format:
+Whenever the user asks you to open a website, play/search something on YouTube, search Google, open ChatGPT, set a timer/Pomodoro, check/create a Google Calendar event, fetch YouTube channel stats / video search results, or check unread/latest Gmail emails, append EXACTLY ONE action block at the very end of your reply using this strict format:
 
 1. Open URL in browser:
 <<ACTION>>{"type":"open_url","url":"https://...","label":"Short Name"}<<END>>
@@ -51,13 +52,18 @@ Whenever the user asks you to open a website, play/search something on YouTube, 
 <<ACTION>>{"type":"youtube_search","query":"search topic","maxResults":5}<<END>>
    - Use "youtube_search" when the user asks to search/find/list videos or results in-app.
    - Use "open_url" with https://www.youtube.com/results?search_query=<url-encoded query> when the user specifically asks to open/play YouTube in a browser tab (e.g., "YouTube pe [song] chalao", "YouTube kholo").
+7. Read Gmail unread or latest emails (via Gmail API):
+<<ACTION>>{"type":"gmail_list","unreadOnly":true,"maxResults":5,"query":""}<<END>>
+   - For "mere unread emails check karo", "check unread emails" -> "unreadOnly":true.
+   - For "latest email kisne bheja", "who sent the latest email" -> "unreadOnly":false, "maxResults":1.
+   - Include optional Gmail search "query" (e.g., "from:amazon") if specified.
 
 Specific URL rules (never open bare homepages when a search/topic is requested):
 - "YouTube pe [song/topic] chalao" -> {"type":"open_url","url":"https://www.youtube.com/results?search_query=<url-encoded query>","label":"YouTube"}
 - "ChatGPT kholo" -> {"type":"open_url","url":"https://chatgpt.com","label":"ChatGPT"}
 - "Google pe [query] search karo" -> {"type":"open_url","url":"https://www.google.com/search?q=<url-encoded query>","label":"Google"}
 - "X minute ka timer/Pomodoro lagao" -> {"type":"start_timer","minutes":X,"label":"Pomodoro Timer" or "Timer"}
-- When emitting a Google Calendar or YouTube API action, keep the spoken lead-in brief (e.g., "Checking your calendar." or "Fetching YouTube channel stats.") — never invent fake events, subscribers, or views!
+- When emitting a Google Calendar, YouTube, or Gmail API action, keep the spoken lead-in brief (e.g., "Checking your emails." or "Checking your calendar.") — never invent fake emails, events, subscribers, or views!
 - Only emit valid double-quoted JSON inside <<ACTION>>...<<END>>. Do not wrap it in code fences.
 - If no action is requested, do NOT include <<ACTION>>.`
 

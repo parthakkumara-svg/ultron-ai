@@ -53,12 +53,29 @@ export interface YouTubeVideoResult {
   thumbnailUrl?: string
 }
 
+export interface GmailMessageItem {
+  id: string
+  threadId?: string
+  from: string
+  subject: string
+  snippet: string
+  date: string
+  gmailUrl: string
+  isUnread: boolean
+}
+
 export interface ActionResultData {
-  kind: 'calendar_events' | 'calendar_created' | 'youtube_channel' | 'youtube_search'
+  kind:
+    | 'calendar_events'
+    | 'calendar_created'
+    | 'youtube_channel'
+    | 'youtube_search'
+    | 'gmail_messages'
   events?: GoogleCalendarEventItem[]
   createdEvent?: GoogleCalendarEventItem
   channel?: YouTubeChannelStats
   videos?: YouTubeVideoResult[]
+  emails?: GmailMessageItem[]
 }
 
 export type UltronAction =
@@ -94,6 +111,12 @@ export type UltronAction =
       type: 'youtube_search'
       query: string
       maxResults: number
+    }
+  | {
+      type: 'gmail_list'
+      unreadOnly: boolean
+      maxResults: number
+      query?: string
     }
 
 export interface ChatMessage {

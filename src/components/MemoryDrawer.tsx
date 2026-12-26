@@ -265,6 +265,47 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
                           ))}
                         </div>
                       )}
+
+                    {msg.resultData?.kind === 'gmail_messages' &&
+                      msg.resultData.emails &&
+                      msg.resultData.emails.length > 0 && (
+                        <div className="mt-2.5 space-y-1.5">
+                          {msg.resultData.emails.map((email) => (
+                            <a
+                              key={email.id}
+                              href={email.gmailUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="block rounded-lg border border-white/10 bg-black/45 px-2.5 py-2 text-[11px] transition-colors hover:border-crimson/45 hover:bg-crimson/10"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex min-w-0 items-center gap-1.5">
+                                  {email.isUnread && (
+                                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-crimson" />
+                                  )}
+                                  <span className="truncate font-semibold text-white/95">
+                                    {email.from}
+                                  </span>
+                                </div>
+                                <ExternalLink className="h-3 w-3 shrink-0 text-crimson-core" />
+                              </div>
+                              <div className="mt-0.5 truncate font-medium text-crimson-core/95">
+                                {email.subject}
+                              </div>
+                              {email.snippet && (
+                                <p className="mt-0.5 line-clamp-2 text-[10px] leading-relaxed text-white/55">
+                                  {email.snippet}
+                                </p>
+                              )}
+                              {email.date && (
+                                <div className="mt-1 font-mono text-[9px] text-white/35">
+                                  {email.date}
+                                </div>
+                              )}
+                            </a>
+                          ))}
+                        </div>
+                      )}
                   </div>
                   <span className="mt-1 px-1 font-mono text-[9px] text-white/32">
                     {isUser ? 'YOU' : `ULTRON${msg.modelUsed ? ` · ${msg.modelUsed.replace('gemini-', '')}` : ''}`}{' '}

@@ -159,6 +159,27 @@ function validateActionPayload(raw: unknown): UltronAction | null {
     }
   }
 
+  if (actionType === 'gmail_list') {
+    const unreadOnly = typeof record.unreadOnly === 'boolean' ? record.unreadOnly : true
+    const rawMax =
+      typeof record.maxResults === 'number'
+        ? record.maxResults
+        : typeof record.maxResults === 'string'
+          ? Number.parseInt(record.maxResults, 10)
+          : 5
+    const maxResults = Number.isFinite(rawMax) ? Math.min(Math.max(rawMax, 1), 8) : 5
+    const query =
+      typeof record.query === 'string' && record.query.trim()
+        ? record.query.trim().slice(0, 100)
+        : undefined
+    return {
+      type: 'gmail_list',
+      unreadOnly,
+      maxResults,
+      query,
+    }
+  }
+
   return null
 }
 
@@ -340,6 +361,11 @@ export function parseGeminiResponse(rawText: string, userPrompt = ''): ParsedGem
         break
       case 'youtube_search':
         fallbackText = `Searching YouTube for ${extractedAction.query}.`
+        break
+      case 'gmail_list':
+        fallbackText = extractedAction.unreadOnly
+          ? 'Checking your unread Gmail messages.'
+          : 'Checking your latest Gmail message.'
         break
     }
   }

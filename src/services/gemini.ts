@@ -43,7 +43,7 @@ function buildConversationContents(history: ChatMessage[], userPrompt: string): 
 
   const contents: GeminiContent[] = recent.map((msg) => ({
     role: msg.role === 'model' ? 'model' : 'user',
-    parts: [{ text: msg.text }],
+    parts: [{ text: msg.text.length > 1200 ? `${msg.text.slice(0, 1200)}…` : msg.text }],
   }))
 
   // Gemini requires the conversation to begin with a 'user' turn
@@ -218,8 +218,6 @@ async function requestGeminiModel(
         },
         contents,
         generationConfig: {
-          temperature: 0.65,
-          topP: 0.9,
           maxOutputTokens: 1024,
           thinkingConfig: {
             thinkingLevel: 'LOW',
@@ -285,7 +283,7 @@ async function requestGeminiModel(
       return {
         text: '',
         status: 408,
-        errorMessage: 'Gemini request timed out. Check your connection and try again.',
+        errorMessage: `Gemini request timed out after ${REQUEST_TIMEOUT_MS / 1000}s. Please try again in a moment.`,
         retryable: true,
         retryReason: 'Request timed out',
       }

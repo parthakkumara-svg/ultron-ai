@@ -2,8 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { DEFAULT_SYSTEM_PROMPT, LANGUAGE_LABELS, MAX_STORED_MESSAGES } from '../constants/defaults'
 import { parseGeminiResponse } from '../services/actionParser'
 import { GeminiError, generateUltronReply } from '../services/gemini'
+import { listGmailMessages } from '../services/gmail'
 import {
   GoogleApiError,
+  hasGoogleScope,
   isSessionValid,
   signInWithGoogle,
   signOutFromGoogle,
@@ -286,7 +288,14 @@ export function useUltronEngine() {
     async (
       action: Extract<
         UltronAction,
-        { type: 'calendar_list' | 'calendar_create' | 'youtube_channel_stats' | 'youtube_search' }
+        {
+          type:
+            | 'calendar_list'
+            | 'calendar_create'
+            | 'youtube_channel_stats'
+            | 'youtube_search'
+            | 'gmail_list'
+        }
       >,
     ): Promise<{ spokenText: string; resultData?: ActionResultData }> => {
       const session = googleSessionRef.current
@@ -357,6 +366,43 @@ export function useUltronEngine() {
           return {
             spokenText: spokenSummary,
             resultData: { kind: 'youtube_channel', channel },
+          }
+        }
+
+        if (action.type === 'gmail_list') {
+          if (!hasGoogleScope(session, 'https://www.googleapis.com/auth/gmail.readonly')) {
+            const reauthMsg =
+              'Gmail access is not granted on your current Google session. Open Settings, sign out, and sign in again to enable Gmail.'
+            setGoogleAuthError(reauthMsg)
+            pushToast({
+              kind: 'warning',
+              title: 'Gmail Permission Needed',
+              message: reauthMsg,
+              durationMs: 8000,
+            })
+            return { spokenText: reauthMsg }
+          }
+
+          const { emails, spokenSummary } = await listGmailMessages(session.accessToken, {
+            unreadOnly: action.unreadOnly,
+            maxResults: action.maxResults,
+            query: action.query,
+          })
+          if (emails.length > 0) {
+            pushToast({
+              kind: 'info',
+              title: action.unreadOnly
+                ? `${emails.length} Unread Email${emails.length === 1 ? '' : 's'}`
+                : 'Latest Gmail Message',
+              message: `${emails[0].from}: ${emails[0].subject}`,
+              actionLabel: 'Open in Gmail',
+              actionUrl: emails[0].gmailUrl,
+              durationMs: 8500,
+            })
+          }
+          return {
+            spokenText: spokenSummary,
+            resultData: { kind: 'gmail_messages', emails },
           }
         }
 
@@ -530,7 +576,8 @@ export function useUltronEngine() {
             parsed.action.type === 'calendar_list' ||
             parsed.action.type === 'calendar_create' ||
             parsed.action.type === 'youtube_channel_stats' ||
-            parsed.action.type === 'youtube_search'
+            parsed.action.type === 'youtube_search' ||
+            parsed.action.type === 'gmail_list'
           ) {
             const googleResult = await runGoogleAction(parsed.action)
             if (myTurnId !== turnIdRef.current) return
@@ -1025,8 +1072,8 @@ export function useUltronEngine() {
         kind: 'success',
         title: 'Google Connected',
         message: session.email
-          ? `Signed in as ${session.email} (Calendar & YouTube ready).`
-          : 'Google Calendar & YouTube APIs are now connected.',
+          ? `Signed in as ${session.email} (Calendar, YouTube & Gmail ready).`
+          : 'Google Calendar, YouTube & Gmail APIs are now connected.',
         durationMs: 5000,
       })
     } catch (err) {

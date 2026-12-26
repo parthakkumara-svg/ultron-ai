@@ -34,6 +34,7 @@ export function loadSettings(): UltronSettings {
         ? parsed.tonePreset
         : DEFAULT_SETTINGS.tonePreset,
       wakeWordEnabled: Boolean(parsed.wakeWordEnabled),
+      voiceLockEnabled: Boolean(parsed.voiceLockEnabled),
       soundEffectsEnabled:
         typeof parsed.soundEffectsEnabled === 'boolean'
           ? parsed.soundEffectsEnabled

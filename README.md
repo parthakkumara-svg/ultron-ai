@@ -8,7 +8,7 @@ A futuristic, crimson-obsidian AI voice assistant web application built with **R
 - **Clutter-Free Layout**: Floating top-right conversation Memory drawer and sliding Settings Gear drawer keep the orb front and center.
 - **Voice Input & Wake Word**:
   - `Web Speech API` tuned for Indian accents (`en-IN` default, switchable to `hi-IN`).
-  - Optional continuous `"Hey Ultron"` fuzzy wake-word listener (supports trailing commands spoken in the same breath).
+  - Optional continuous `"Ultron"` fuzzy wake-word listener (supports trailing commands spoken in the same breath) with optional local biometric Voiceprint Lock (`voice-lock/`).
   - Global shortcuts: `Space` (outside text inputs) and `Ctrl+Shift+U` to toggle the mic instantly.
 - **Gemini AI Brain + Bulletproof Action Parsing**:
   - Direct frontend calls to `gemini-3.5-flash-lite` (fastest primary), with fast fallback switching (`gemini-3.6-flash`, `gemini-3.8-flash`, `gemini-flash-latest`) and `/v1beta/models` discovery on HTTP `429`/`503`.

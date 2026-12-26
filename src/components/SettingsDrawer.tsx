@@ -3,12 +3,15 @@ import {
   Calendar,
   Eye,
   EyeOff,
+  Fingerprint,
   KeyRound,
   Loader2,
   LogIn,
   LogOut,
   Mail,
+  Mic,
   PlaySquare,
+  RefreshCw,
   RotateCcw,
   ShieldCheck,
   Square,
@@ -18,6 +21,7 @@ import {
 } from 'lucide-react'
 import { LANGUAGE_LABELS } from '../constants/defaults'
 import type { WakeStatus } from '../hooks/useUltronEngine'
+import type { VoiceLockLastMatch, VoiceLockStatus } from '../services/voiceLock'
 import type {
   GoogleAuthSession,
   LanguageMode,
@@ -31,6 +35,15 @@ interface SettingsDrawerProps {
   messageCount: number
   wakeStatus: WakeStatus
   testingVoice: boolean
+  voiceLockStatus: VoiceLockStatus
+  voiceLockChecking: boolean
+  voiceLockEnrolling: boolean
+  voiceLockEnrollProgress: {
+    current: number
+    total: number
+    phase: 'recording' | 'uploading'
+  } | null
+  voiceLockLastMatch: VoiceLockLastMatch | null
   googleSession: GoogleAuthSession | null
   googleAuthLoading: boolean
   googleAuthError: string | null
@@ -39,6 +52,9 @@ interface SettingsDrawerProps {
   onResetPrompt: () => void
   onClearMemory: () => void
   onTestVoice: () => void
+  onRefreshVoiceLock: () => void
+  onEnrollVoice: () => void
+  onResetVoice: () => void
   onConnectGoogle: () => void
   onDisconnectGoogle: () => void
 }
@@ -55,6 +71,11 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   messageCount,
   wakeStatus,
   testingVoice,
+  voiceLockStatus,
+  voiceLockChecking,
+  voiceLockEnrolling,
+  voiceLockEnrollProgress,
+  voiceLockLastMatch,
   googleSession,
   googleAuthLoading,
   googleAuthError,
@@ -63,6 +84,9 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   onResetPrompt,
   onClearMemory,
   onTestVoice,
+  onRefreshVoiceLock,
+  onEnrollVoice,
+  onResetVoice,
   onConnectGoogle,
   onDisconnectGoogle,
 }) => {
@@ -410,7 +434,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
             <div className="flex items-center justify-between rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-3">
               <div className="pr-3">
                 <div className="text-xs font-medium text-white/90">
-                  Wake Word (“Hey Ultron”)
+                  Wake Word (“Ultron”)
                 </div>
                 <div className="mt-0.5 text-[10px] text-white/45">
                   {wakeStatus === 'armed'
@@ -469,6 +493,141 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     settings.soundEffectsEnabled ? 'translate-x-5' : 'translate-x-0.5'
                   }`}
                 />
+              </button>
+            </div>
+          </section>
+
+          <hr className="border-white/8" />
+
+          {/* Biometric Voiceprint Lock */}
+          <section className="space-y-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-[11px] font-medium tracking-[0.2em] text-crimson-core/90 uppercase">
+                <Fingerprint className="h-3.5 w-3.5" />
+                <span>Voiceprint Lock</span>
+              </div>
+              <button
+                type="button"
+                id="refresh-voice-lock-btn"
+                onClick={onRefreshVoiceLock}
+                disabled={voiceLockChecking || voiceLockEnrolling}
+                title="Refresh local voice-lock server status"
+                aria-label="Refresh voice-lock server status"
+                className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-white/10 bg-white/[0.03] px-2 py-1 text-[10px] text-white/60 transition-colors hover:border-crimson/45 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3 w-3 ${voiceLockChecking ? 'animate-spin' : ''}`} />
+                <span>Ping</span>
+              </button>
+            </div>
+
+            {/* Live server & enrollment status badges */}
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[10px] uppercase tracking-[0.12em] ${
+                  voiceLockStatus.online
+                    ? 'border-emerald-400/35 bg-emerald-500/15 text-emerald-300'
+                    : 'border-white/15 bg-white/[0.04] text-white/45'
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    voiceLockStatus.online ? 'bg-emerald-400' : 'bg-white/35'
+                  }`}
+                />
+                {voiceLockStatus.online ? 'Online' : 'Offline'}
+              </span>
+
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[10px] uppercase tracking-[0.12em] ${
+                  voiceLockStatus.online && voiceLockStatus.enrolled
+                    ? 'border-emerald-400/35 bg-emerald-500/15 text-emerald-300'
+                    : 'border-amber-400/25 bg-amber-500/10 text-amber-200/80'
+                }`}
+              >
+                {voiceLockStatus.online && voiceLockStatus.enrolled ? 'Enrolled' : 'Not Enrolled'}
+              </span>
+
+              {voiceLockLastMatch && (
+                <span
+                  className={`inline-flex items-center rounded-full border px-2 py-0.5 font-mono text-[10px] ${
+                    voiceLockLastMatch.matched
+                      ? 'border-emerald-400/30 bg-emerald-500/10 text-emerald-300'
+                      : 'border-crimson/45 bg-crimson/15 text-rose-200'
+                  }`}
+                >
+                  Last: {Math.round(voiceLockLastMatch.score)}%
+                </span>
+              )}
+            </div>
+
+            {!voiceLockStatus.online && (
+              <p className="text-[10px] leading-relaxed text-white/42">
+                Local server offline (<span className="font-mono text-white/55">http://localhost:8765</span>). Run{' '}
+                <span className="font-mono text-white/55">voice-lock\start.bat</span> on Windows to enable biometric lock — wake word works normally while offline.
+              </p>
+            )}
+
+            {/* Voiceprint Lock ON/OFF toggle */}
+            <div className="flex items-center justify-between rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-3">
+              <div className="pr-3">
+                <div className="text-xs font-medium text-white/90">Voiceprint Lock</div>
+                <div className="mt-0.5 text-[10px] text-white/45">
+                  Verify owner voiceprint on “Ultron” wake word
+                </div>
+              </div>
+              <button
+                type="button"
+                id="voiceprint-lock-toggle"
+                role="switch"
+                aria-checked={settings.voiceLockEnabled}
+                onClick={() => onUpdate({ voiceLockEnabled: !settings.voiceLockEnabled })}
+                className={`relative h-6 w-11 shrink-0 cursor-pointer rounded-full border transition-colors duration-200 ${
+                  settings.voiceLockEnabled
+                    ? 'border-crimson-bright bg-crimson/80 shadow-[0_0_12px_rgba(255,26,53,0.5)]'
+                    : 'border-white/20 bg-white/10'
+                }`}
+              >
+                <span
+                  className={`block h-4.5 w-4.5 rounded-full bg-white shadow transition-transform duration-200 ${
+                    settings.voiceLockEnabled ? 'translate-x-5' : 'translate-x-0.5'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {/* Enroll & Reset actions */}
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                id="enroll-voice-btn"
+                onClick={onEnrollVoice}
+                disabled={!voiceLockStatus.online || voiceLockEnrolling}
+                className="flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl border border-crimson/45 bg-crimson/16 px-3 py-2.5 text-xs font-medium text-white transition-all hover:border-crimson-bright hover:bg-crimson/28 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                {voiceLockEnrolling ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Mic className="h-3.5 w-3.5 text-crimson-core" />
+                )}
+                <span>
+                  {voiceLockEnrollProgress
+                    ? voiceLockEnrollProgress.phase === 'uploading'
+                      ? 'Saving voiceprint...'
+                      : `Recording ${voiceLockEnrollProgress.current}/${voiceLockEnrollProgress.total}...`
+                    : 'Enroll Voice (3 Samples)'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                id="reset-voice-btn"
+                onClick={onResetVoice}
+                disabled={!voiceLockStatus.online || !voiceLockStatus.enrolled || voiceLockEnrolling}
+                title="Reset saved owner.npy voiceprint"
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.04] px-3 py-2.5 text-[11px] font-medium text-white/75 transition-colors hover:border-crimson/55 hover:bg-crimson/18 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Reset</span>
               </button>
             </div>
           </section>

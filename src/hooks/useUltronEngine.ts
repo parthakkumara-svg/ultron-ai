@@ -39,6 +39,18 @@ import {
   saveSettings,
 } from '../services/storage'
 import { ttsEngine } from '../services/tts'
+import {
+  enrollOwnerVoice,
+  fetchVoiceLockStatus,
+  recordWavClip,
+  resetOwnerVoice,
+  verifySpeakerVoice,
+  VOICE_LOCK_ENROLL_CLIP_MS,
+  VOICE_LOCK_ENROLL_SAMPLES,
+  VOICE_LOCK_VERIFY_CLIP_MS,
+  type VoiceLockLastMatch,
+  type VoiceLockStatus,
+} from '../services/voiceLock'
 import { getYouTubeChannelStats, searchYouTubeVideos } from '../services/youtube'
 import type {
   ActionResultData,
@@ -107,6 +119,21 @@ export function useUltronEngine() {
   const [notes, setNotes] = useState<UltronNote[]>(() => loadNotes())
   const [replayingMessageId, setReplayingMessageId] = useState<string | null>(null)
   const [testingVoice, setTestingVoice] = useState(false)
+  const [voiceLockStatus, setVoiceLockStatus] = useState<VoiceLockStatus>({
+    online: false,
+    enrolled: false,
+  })
+  const [voiceLockChecking, setVoiceLockChecking] = useState(false)
+  const [voiceLockEnrolling, setVoiceLockEnrolling] = useState(false)
+  const [voiceLockEnrollProgress, setVoiceLockEnrollProgress] = useState<{
+    current: number
+    total: number
+    phase: 'recording' | 'uploading'
+  } | null>(null)
+  const [voiceLockLastMatch, setVoiceLockLastMatch] = useState<VoiceLockLastMatch | null>(null)
+  const voiceLockBadgeTimerRef = useRef<number | null>(null)
+  const voiceLockVerifyingRef = useRef(false)
+  const voiceLockAbortRef = useRef<AbortController | null>(null)
   const [googleSession, setGoogleSession] = useState<GoogleAuthSession | null>(() =>
     loadGoogleSession(),
   )
@@ -226,6 +253,45 @@ export function useUltronEngine() {
       })
     })
   }, [pushToast])
+
+  const recordVoiceLockMatch = useCallback((matched: boolean, score: number) => {
+    setVoiceLockLastMatch({ matched, score, timestamp: Date.now() })
+    if (voiceLockBadgeTimerRef.current !== null) {
+      window.clearTimeout(voiceLockBadgeTimerRef.current)
+    }
+    voiceLockBadgeTimerRef.current = window.setTimeout(() => {
+      voiceLockBadgeTimerRef.current = null
+      if (isMountedRef.current) {
+        setVoiceLockLastMatch(null)
+      }
+    }, 10000)
+  }, [])
+
+  const refreshVoiceLockStatus = useCallback(async () => {
+    setVoiceLockChecking(true)
+    try {
+      const status = await fetchVoiceLockStatus(1800)
+      if (isMountedRef.current) {
+        setVoiceLockStatus(status)
+      }
+      return status
+    } finally {
+      if (isMountedRef.current) {
+        setVoiceLockChecking(false)
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    void refreshVoiceLockStatus()
+    return () => {
+      if (voiceLockBadgeTimerRef.current !== null) {
+        window.clearTimeout(voiceLockBadgeTimerRef.current)
+        voiceLockBadgeTimerRef.current = null
+      }
+      voiceLockAbortRef.current?.abort()
+    }
+  }, [refreshVoiceLockStatus])
 
   const clearInlineError = useCallback(() => {
     setInlineError(null)
@@ -1192,6 +1258,9 @@ export function useUltronEngine() {
     turnIdRef.current += 1
     requestAbortRef.current?.abort()
     requestAbortRef.current = null
+    voiceLockAbortRef.current?.abort()
+    voiceLockAbortRef.current = null
+    voiceLockVerifyingRef.current = false
     stopCommandListener()
     stopBargeInListener()
     ttsEngine.stop()
@@ -1279,31 +1348,113 @@ export function useUltronEngine() {
       }
 
       rec.onresult = (event) => {
-        if (sessionId !== wakeSessionIdRef.current || stateRef.current !== 'IDLE') return
+        if (
+          sessionId !== wakeSessionIdRef.current ||
+          stateRef.current !== 'IDLE' ||
+          voiceLockVerifyingRef.current
+        ) {
+          return
+        }
         for (let i = event.resultIndex; i < event.results.length; i += 1) {
           const transcript = event.results[i]?.[0]?.transcript ?? ''
           const wake = matchWakeWord(transcript)
           if (wake.matched) {
             stopWakeListener()
             setWakeStatus('paused')
-            playWakeChimeIfEnabled()
-            if (wake.commandAfterWake.length >= 2) {
-              void processUserPrompt(wake.commandAfterWake)
-            } else {
-              pushToast({
-                kind: 'info',
-                title: 'Wake Word Detected',
-                message: 'Listening for your command...',
-                durationMs: 2200,
-              })
-              // Short handoff delay ensures the wake recognition releases the mic cleanly
-              wakeHandoffTimerRef.current = window.setTimeout(() => {
-                wakeHandoffTimerRef.current = null
-                if (isMountedRef.current && stateRef.current === 'IDLE') {
-                  startCommandListener()
+
+            const proceedAfterWake = (verifiedScore?: number) => {
+              if (!isMountedRef.current || stateRef.current !== 'IDLE') return
+              playWakeChimeIfEnabled()
+              if (wake.commandAfterWake.length >= 2) {
+                if (verifiedScore !== undefined) {
+                  pushToast({
+                    kind: 'success',
+                    title: 'Voice Verified',
+                    message: `${Math.round(verifiedScore)}% match — executing command.`,
+                    durationMs: 2600,
+                  })
                 }
-              }, 120)
+                void processUserPrompt(wake.commandAfterWake)
+              } else {
+                pushToast({
+                  kind: verifiedScore !== undefined ? 'success' : 'info',
+                  title:
+                    verifiedScore !== undefined
+                      ? `Voice Verified (${Math.round(verifiedScore)}% match)`
+                      : 'Wake Word Detected',
+                  message: 'Listening for your command...',
+                  durationMs: 2400,
+                })
+                // Short handoff delay ensures the wake recognition releases the mic cleanly
+                wakeHandoffTimerRef.current = window.setTimeout(() => {
+                  wakeHandoffTimerRef.current = null
+                  if (isMountedRef.current && stateRef.current === 'IDLE') {
+                    startCommandListener()
+                  }
+                }, 120)
+              }
             }
+
+            if (!settingsRef.current.voiceLockEnabled) {
+              proceedAfterWake()
+              return
+            }
+
+            voiceLockVerifyingRef.current = true
+            voiceLockAbortRef.current?.abort()
+            const verifyAbort = new AbortController()
+            voiceLockAbortRef.current = verifyAbort
+            setLiveTranscript('Verifying voiceprint...')
+
+            void (async () => {
+              try {
+                const status = await fetchVoiceLockStatus(1200)
+                if (!isMountedRef.current || verifyAbort.signal.aborted) return
+                setVoiceLockStatus(status)
+
+                if (!status.online || !status.enrolled) {
+                  // Server offline or not enrolled: gracefully allow normal wake-word usage
+                  setLiveTranscript('')
+                  proceedAfterWake()
+                  return
+                }
+
+                const clip = await recordWavClip(VOICE_LOCK_VERIFY_CLIP_MS, {
+                  signal: verifyAbort.signal,
+                })
+                if (!isMountedRef.current || verifyAbort.signal.aborted) return
+
+                const verifyRes = await verifySpeakerVoice(clip)
+                if (!isMountedRef.current || verifyAbort.signal.aborted) return
+
+                recordVoiceLockMatch(verifyRes.matched, verifyRes.score)
+                setLiveTranscript('')
+
+                if (!verifyRes.matched) {
+                  pushToast({
+                    kind: 'warning',
+                    title: 'Voice Rejected',
+                    message: `Voice rejected (${Math.round(verifyRes.score)}% match).`,
+                    durationMs: 3600,
+                  })
+                  scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
+                  return
+                }
+
+                proceedAfterWake(verifyRes.score)
+              } catch (err) {
+                if (!isMountedRef.current || verifyAbort.signal.aborted) return
+                console.warn('[ULTRON Voice Lock] Verification bypassed due to error:', err)
+                setLiveTranscript('')
+                setVoiceLockStatus((prev) => ({ ...prev, online: false }))
+                proceedAfterWake()
+              } finally {
+                if (voiceLockAbortRef.current === verifyAbort) {
+                  voiceLockAbortRef.current = null
+                }
+                voiceLockVerifyingRef.current = false
+              }
+            })()
             return
           }
         }
@@ -1363,6 +1514,7 @@ export function useUltronEngine() {
     playWakeChimeIfEnabled,
     processUserPrompt,
     pushToast,
+    recordVoiceLockMatch,
     scheduleWakeRestart,
     speechSupported,
     startCommandListener,
@@ -1853,12 +2005,143 @@ export function useUltronEngine() {
     })
   }, [pushToast])
 
+  const enrollVoiceprint = useCallback(async () => {
+    if (voiceLockEnrolling) return
+
+    const status = await refreshVoiceLockStatus()
+    if (!status.online) {
+      pushToast({
+        kind: 'warning',
+        title: 'Local Server Offline',
+        message: 'Start voice-lock\\start.bat on http://localhost:8765 before enrolling.',
+        durationMs: 5500,
+      })
+      return
+    }
+
+    stopWakeListener()
+    stopCommandListener()
+    stopBargeInListener()
+    ttsEngine.stop()
+
+    voiceLockAbortRef.current?.abort()
+    const abortController = new AbortController()
+    voiceLockAbortRef.current = abortController
+
+    setVoiceLockEnrolling(true)
+    setLiveTranscript('Speak "Ultron" clearly for each sample...')
+
+    try {
+      const clips: Blob[] = []
+      for (let i = 1; i <= VOICE_LOCK_ENROLL_SAMPLES; i += 1) {
+        if (abortController.signal.aborted) return
+        setVoiceLockEnrollProgress({
+          current: i,
+          total: VOICE_LOCK_ENROLL_SAMPLES,
+          phase: 'recording',
+        })
+        pushToast({
+          kind: 'info',
+          title: `Sample ${i}/${VOICE_LOCK_ENROLL_SAMPLES}`,
+          message: 'Say "Ultron" clearly now (2.5 seconds)...',
+          durationMs: VOICE_LOCK_ENROLL_CLIP_MS,
+        })
+        const clip = await recordWavClip(VOICE_LOCK_ENROLL_CLIP_MS, {
+          signal: abortController.signal,
+        })
+        clips.push(clip)
+
+        if (i < VOICE_LOCK_ENROLL_SAMPLES && !abortController.signal.aborted) {
+          await new Promise<void>((resolve) => {
+            window.setTimeout(resolve, 450)
+          })
+        }
+      }
+
+      if (abortController.signal.aborted) return
+      setVoiceLockEnrollProgress({
+        current: VOICE_LOCK_ENROLL_SAMPLES,
+        total: VOICE_LOCK_ENROLL_SAMPLES,
+        phase: 'uploading',
+      })
+      await enrollOwnerVoice(clips)
+
+      if (!isMountedRef.current) return
+      setVoiceLockStatus({ online: true, enrolled: true })
+      setSettings((prev) => ({ ...prev, voiceLockEnabled: true }))
+      playConfirmChimeIfEnabled()
+      pushToast({
+        kind: 'success',
+        title: 'Voiceprint Enrolled',
+        message: 'Saved 3-sample owner voiceprint locally (owner.npy) and enabled Voiceprint Lock.',
+        durationMs: 5200,
+      })
+    } catch (err) {
+      if (abortController.signal.aborted) return
+      const msg =
+        err instanceof Error ? err.message : 'Could not complete voiceprint enrollment.'
+      pushToast({
+        kind: 'error',
+        title: 'Enrollment Failed',
+        message: msg,
+        durationMs: 6500,
+      })
+    } finally {
+      if (voiceLockAbortRef.current === abortController) {
+        voiceLockAbortRef.current = null
+      }
+      if (isMountedRef.current) {
+        setVoiceLockEnrolling(false)
+        setVoiceLockEnrollProgress(null)
+        setLiveTranscript('')
+        scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
+      }
+    }
+  }, [
+    playConfirmChimeIfEnabled,
+    pushToast,
+    refreshVoiceLockStatus,
+    scheduleWakeRestart,
+    stopBargeInListener,
+    stopCommandListener,
+    stopWakeListener,
+    voiceLockEnrolling,
+  ])
+
+  const resetVoiceprint = useCallback(async () => {
+    try {
+      await resetOwnerVoice()
+      setVoiceLockStatus((prev) => ({ ...prev, online: true, enrolled: false }))
+      setVoiceLockLastMatch(null)
+      playConfirmChimeIfEnabled()
+      pushToast({
+        kind: 'info',
+        title: 'Voiceprint Reset',
+        message: 'Deleted saved owner.npy voiceprint. Re-enroll anytime.',
+        durationMs: 4000,
+      })
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not reset owner voiceprint.'
+      pushToast({
+        kind: 'error',
+        title: 'Reset Failed',
+        message: msg,
+        durationMs: 5000,
+      })
+    }
+  }, [playConfirmChimeIfEnabled, pushToast])
+
   return {
     settings,
     messages,
     notes,
     replayingMessageId,
     testingVoice,
+    voiceLockStatus,
+    voiceLockChecking,
+    voiceLockEnrolling,
+    voiceLockEnrollProgress,
+    voiceLockLastMatch,
     googleSession: isSessionValid(googleSession) ? googleSession : null,
     googleAuthLoading,
     googleAuthError,
@@ -1875,6 +2158,9 @@ export function useUltronEngine() {
     submitTextCommand,
     replayMessage,
     testVoice,
+    refreshVoiceLockStatus,
+    enrollVoiceprint,
+    resetVoiceprint,
     addNote,
     toggleNote,
     deleteNote,

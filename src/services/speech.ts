@@ -72,8 +72,8 @@ export function mapSpeechError(errorCode: string): string | null {
 }
 
 const WAKE_WORD_PATTERNS = [
+  /\b(?:ultron|altron|oltron|ultran|eltron|ultro)\b[,.!?\s]*/i,
   /\b(?:hey|hay|hi|hello|ok|okay|yo|oye|sun|suno)\s*[,.]?\s*(?:ultron|altron|oltron|ultran|eltron|ultro)\b[,.!?\s]*/i,
-  /\b(?:ultron|altron|oltron|ultran)\b[,.!?\s]*/i,
 ]
 
 export interface WakeMatchResult {
@@ -82,7 +82,7 @@ export interface WakeMatchResult {
 }
 
 /**
- * Case-insensitive fuzzy matcher for "Hey Ultron" / "Ultron" wake phrases.
+ * Case-insensitive fuzzy matcher for the "Ultron" wake word.
  * Returns any trailing command spoken in the same breath.
  */
 export function matchWakeWord(transcript: string): WakeMatchResult {

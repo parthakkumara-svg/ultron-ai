@@ -93,6 +93,7 @@ export const DEFAULT_SETTINGS: UltronSettings = {
   languageMode: 'hinglish',
   tonePreset: 'casual',
   wakeWordEnabled: false,
+  voiceLockEnabled: false,
   soundEffectsEnabled: true,
 }
 

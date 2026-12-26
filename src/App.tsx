@@ -20,9 +20,13 @@ export function App() {
   const pendingNotesCount = engine.notes.filter((n) => !n.completed).length
 
   const handleToggleSettings = useCallback(() => {
+    const willOpen = !settingsOpen
     setMemoryOpen(false)
-    setSettingsOpen((prev) => !prev)
-  }, [])
+    setSettingsOpen(willOpen)
+    if (willOpen) {
+      void engine.refreshVoiceLockStatus()
+    }
+  }, [engine, settingsOpen])
 
   const handleToggleMemory = useCallback(() => {
     setSettingsOpen(false)
@@ -103,6 +107,7 @@ export function App() {
             inlineError={engine.inlineError}
             wakeStatus={engine.wakeStatus}
             hasGeminiKey={hasGeminiKey}
+            voiceLockLastMatch={engine.voiceLockLastMatch}
             shortcuts={
               <QuickShortcuts
                 pendingNotesCount={pendingNotesCount}
@@ -146,6 +151,11 @@ export function App() {
         messageCount={engine.messages.length}
         wakeStatus={engine.wakeStatus}
         testingVoice={engine.testingVoice}
+        voiceLockStatus={engine.voiceLockStatus}
+        voiceLockChecking={engine.voiceLockChecking}
+        voiceLockEnrolling={engine.voiceLockEnrolling}
+        voiceLockEnrollProgress={engine.voiceLockEnrollProgress}
+        voiceLockLastMatch={engine.voiceLockLastMatch}
         googleSession={engine.googleSession}
         googleAuthLoading={engine.googleAuthLoading}
         googleAuthError={engine.googleAuthError}
@@ -154,6 +164,9 @@ export function App() {
         onResetPrompt={engine.resetSystemPrompt}
         onClearMemory={engine.handleClearMemory}
         onTestVoice={() => void engine.testVoice()}
+        onRefreshVoiceLock={() => void engine.refreshVoiceLockStatus()}
+        onEnrollVoice={() => void engine.enrollVoiceprint()}
+        onResetVoice={() => void engine.resetVoiceprint()}
         onConnectGoogle={engine.connectGoogle}
         onDisconnectGoogle={engine.disconnectGoogle}
       />

@@ -13,6 +13,7 @@ export interface UltronSettings {
   languageMode: LanguageMode
   tonePreset: TonePreset
   wakeWordEnabled: boolean
+  voiceLockEnabled: boolean
   soundEffectsEnabled: boolean
 }
 

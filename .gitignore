@@ -22,3 +22,11 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Local Python voice-lock runtime & biometric data
+voice-lock/venv/
+voice-lock/.venv/
+voice-lock/owner.npy
+voice-lock/*.tmp.npy
+voice-lock/__pycache__/
+*.py[cod]

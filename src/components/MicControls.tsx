@@ -1,6 +1,7 @@
 import React from 'react'
 import { AlertCircle, Mic, MicOff, Square, X } from 'lucide-react'
 import type { WakeStatus } from '../hooks/useUltronEngine'
+import type { VoiceLockLastMatch } from '../services/voiceLock'
 import type { AssistantState } from '../types/ultron'
 
 interface MicControlsProps {
@@ -10,6 +11,7 @@ interface MicControlsProps {
   inlineError: string | null
   wakeStatus: WakeStatus
   hasGeminiKey: boolean
+  voiceLockLastMatch?: VoiceLockLastMatch | null
   shortcuts?: React.ReactNode
   onToggleMic: () => void
   onDismissError: () => void
@@ -30,6 +32,7 @@ export const MicControls: React.FC<MicControlsProps> = ({
   inlineError,
   wakeStatus,
   hasGeminiKey,
+  voiceLockLastMatch,
   shortcuts,
   onToggleMic,
   onDismissError,
@@ -56,6 +59,26 @@ export const MicControls: React.FC<MicControlsProps> = ({
       >
         {isRetrying ? 'RETRYING...' : STATUS_LABEL[state]}
       </p>
+
+      {/* Brief biometric voiceprint match score badge */}
+      {voiceLockLastMatch && (
+        <span
+          className={`mt-2 inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[10px] tracking-[0.14em] uppercase ${
+            voiceLockLastMatch.matched
+              ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300'
+              : 'border-crimson/55 bg-crimson/18 text-rose-200'
+          }`}
+        >
+          <span
+            className={`h-1.5 w-1.5 rounded-full ${
+              voiceLockLastMatch.matched ? 'bg-emerald-400' : 'bg-crimson-bright'
+            }`}
+          />
+          {voiceLockLastMatch.matched
+            ? `${Math.round(voiceLockLastMatch.score)}% match`
+            : `Voice rejected (${Math.round(voiceLockLastMatch.score)}%)`}
+        </span>
+      )}
 
       {/* Compact Quick Shortcuts pill bar above the mic button */}
       {shortcuts && <div className="mt-5 w-full flex justify-center">{shortcuts}</div>}
@@ -98,7 +121,7 @@ export const MicControls: React.FC<MicControlsProps> = ({
         ) : (
           <p className="font-mono text-[10px] tracking-[0.2em] text-white/32 uppercase select-none">
             {wakeStatus === 'armed'
-              ? 'Say “Hey Ultron” · Space · Ctrl+Shift+U'
+              ? 'Say “Ultron” · Space · Ctrl+Shift+U'
               : 'Space · Ctrl+Shift+U'}
           </p>
         )}

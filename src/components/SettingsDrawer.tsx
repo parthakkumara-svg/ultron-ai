@@ -135,8 +135,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                 </button>
               </div>
               <p className="text-[10px] text-white/38">
-                Uses <span className="font-mono text-white/55">gemini-2.5-flash</span> with automatic fallback to{' '}
-                <span className="font-mono text-white/55">gemini-2.0-flash</span>.
+                Powered by <span className="font-mono text-white/55">gemini-3.8-flash</span>.
               </p>
             </div>
 

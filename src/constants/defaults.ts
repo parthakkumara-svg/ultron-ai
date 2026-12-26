@@ -5,7 +5,7 @@ export const STORAGE_KEYS = {
   messages: 'ultron.memory.v1',
 } as const
 
-export const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'] as const
+export const GEMINI_MODELS = ['gemini-3.8-flash'] as const
 
 export const MAX_CONTEXT_MESSAGES = 12
 export const MAX_STORED_MESSAGES = 80

@@ -14,6 +14,7 @@ export interface GeminiResult {
 
 interface GeminiContentPart {
   text?: string
+  thought?: boolean
 }
 
 interface GeminiContent {
@@ -84,22 +85,22 @@ function mapGeminiError(status: number, message: string): { friendly: string; ca
 
   if (status === 404 || lower.includes('not found') || lower.includes('not supported')) {
     return {
-      friendly: `Model unavailable (${message || '404'}). Trying fallback model...`,
-      canFallback: true,
+      friendly: `Model unavailable (${message || '404'}). Check your Gemini API key and model access.`,
+      canFallback: false,
     }
   }
 
   if (status === 429 || lower.includes('quota') || lower.includes('rate limit') || lower.includes('resource_exhausted')) {
     return {
       friendly: 'Gemini rate limit or quota reached. Please wait a moment and try again.',
-      canFallback: true,
+      canFallback: false,
     }
   }
 
   if (status >= 500) {
     return {
-      friendly: 'Gemini service is temporarily busy. Retrying with backup model...',
-      canFallback: true,
+      friendly: 'Gemini service is temporarily busy. Please try again in a moment.',
+      canFallback: false,
     }
   }
 
@@ -149,7 +150,10 @@ async function requestGeminiModel(
         generationConfig: {
           temperature: 0.65,
           topP: 0.9,
-          maxOutputTokens: 420,
+          maxOutputTokens: 1024,
+          thinkingConfig: {
+            thinkingLevel: 'LOW',
+          },
         },
       }),
     })
@@ -162,7 +166,7 @@ async function requestGeminiModel(
         text: '',
         status: response.status,
         errorMessage: 'Received unreadable JSON from Gemini.',
-        canFallback: response.status >= 500,
+        canFallback: false,
       }
     }
 
@@ -179,7 +183,8 @@ async function requestGeminiModel(
 
     const text =
       data.candidates?.[0]?.content?.parts
-        ?.map((part) => part.text ?? '')
+        ?.filter((part) => !part.thought)
+        .map((part) => part.text ?? '')
         .join('')
         .trim() ?? ''
 

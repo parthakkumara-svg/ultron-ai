@@ -56,6 +56,28 @@ function makeId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
 }
 
+/**
+ * Opens a URL in a new tab without passing 'noopener,noreferrer' in windowFeatures,
+ * because modern browsers intentionally return null when noopener is set (causing false
+ * "Pop-up Blocked" warnings). Severs win.opener manually instead when a window handle is returned.
+ */
+function openUrlInNewTab(url: string): boolean {
+  try {
+    const win = window.open(url, '_blank')
+    if (win) {
+      try {
+        win.opener = null
+      } catch {
+        // Ignore cross-origin opener restriction
+      }
+      return true
+    }
+    return false
+  } catch {
+    return false
+  }
+}
+
 export type WakeStatus = 'off' | 'armed' | 'paused' | 'unavailable'
 
 const WAKE_RESTART_DELAY_MS = 300
@@ -328,7 +350,7 @@ export function useUltronEngine() {
   const executeAction = useCallback(
     (
       action: UltronAction,
-      options?: { fromUserGesture?: boolean; alreadyOpened?: boolean },
+      options?: { openedResult?: boolean },
     ) => {
       if (action.type === 'start_timer') {
         startTimer(action.minutes, action.label)
@@ -336,60 +358,10 @@ export function useUltronEngine() {
       }
 
       if (action.type === 'open_url') {
-        if (options?.alreadyOpened) {
-          playConfirmChimeIfEnabled()
-          pushToast({
-            kind: 'info',
-            title: `Opened ${action.label}`,
-            message: action.url,
-            actionLabel: `Open ${action.label} again`,
-            actionUrl: action.url,
-            durationMs: 6500,
-          })
-          return
-        }
-
-        if (options?.fromUserGesture) {
-          let openThrew = false
-          try {
-            window.open(action.url, '_blank', 'noopener,noreferrer')
-          } catch {
-            openThrew = true
-          }
-          playConfirmChimeIfEnabled()
-          pushToast({
-            kind: openThrew ? 'action' : 'info',
-            title: openThrew ? 'Pop-up Blocked' : `Opened ${action.label}`,
-            message: openThrew
-              ? `Your browser blocked opening ${action.label} automatically. Tap the button below to open it.`
-              : action.url,
-            actionLabel: openThrew ? `Open ${action.label}` : `Open ${action.label} again`,
-            actionUrl: action.url,
-            durationMs: openThrew ? 0 : 6500,
-          })
-          return
-        }
-
+        const opened = options?.openedResult ?? openUrlInNewTab(action.url)
         playConfirmChimeIfEnabled()
-        let popupBlocked = false
-        try {
-          // For non-gesture calls (hands-free voice / async AI), omit 'noopener' in windowFeatures
-          // so we can reliably detect Chrome's pop-up blocker and sever opener manually.
-          const opened = window.open(action.url, '_blank')
-          if (opened && !opened.closed) {
-            try {
-              opened.opener = null
-            } catch {
-              // Ignore cross-origin opener restriction
-            }
-          } else {
-            popupBlocked = true
-          }
-        } catch {
-          popupBlocked = true
-        }
 
-        if (popupBlocked) {
+        if (!opened) {
           pushToast({
             kind: 'action',
             title: 'Pop-up Blocked',
@@ -795,7 +767,7 @@ export function useUltronEngine() {
   const processUserPrompt = useCallback(
     async (
       rawInput: string,
-      preMatched?: { intent: LocalSiteIntent; alreadyOpened: boolean },
+      preMatched?: { intent: LocalSiteIntent; openedResult: boolean },
     ) => {
       const prompt = rawInput.trim()
       if (!prompt) {
@@ -839,7 +811,7 @@ export function useUltronEngine() {
       const localSite =
         preMatched?.intent ?? matchLocalSiteIntent(prompt, settingsRef.current.languageMode)
       if (localSite) {
-        executeAction(localSite.action, { alreadyOpened: preMatched?.alreadyOpened })
+        executeAction(localSite.action, { openedResult: preMatched?.openedResult })
 
         const userMessage: ChatMessage = {
           id: makeId('msg-u'),
@@ -1508,23 +1480,15 @@ export function useUltronEngine() {
         return
       }
 
-      // Open matched sites/searches synchronously inside the form submit / click handler
-      // BEFORE any state update, audio unlock, await, or API call so Chrome never blocks the tab.
+      // Match standalone site names/domains/searches and call window.open(url, '_blank') synchronously
+      // inside the submit handler BEFORE any state update, audio unlock, await, or API call.
       const localSite = matchLocalSiteIntent(text, settingsRef.current.languageMode)
-      let alreadyOpened = false
-      if (localSite) {
-        try {
-          window.open(localSite.action.url, '_blank', 'noopener,noreferrer')
-          alreadyOpened = true
-        } catch {
-          alreadyOpened = false
-        }
-      }
+      const openedResult = localSite ? openUrlInNewTab(localSite.action.url) : false
 
       ttsEngine.unlockAudio()
       sfxEngine.unlock()
       stopCommandListener()
-      void processUserPrompt(text, localSite ? { intent: localSite, alreadyOpened } : undefined)
+      void processUserPrompt(text, localSite ? { intent: localSite, openedResult } : undefined)
     },
     [processUserPrompt, stopAll, stopCommandListener],
   )
@@ -1719,14 +1683,11 @@ export function useUltronEngine() {
   )
 
   const quickOpenYouTube = useCallback(() => {
-    executeAction(
-      {
-        type: 'open_url',
-        url: 'https://www.youtube.com',
-        label: 'YouTube',
-      },
-      { fromUserGesture: true },
-    )
+    executeAction({
+      type: 'open_url',
+      url: 'https://www.youtube.com',
+      label: 'YouTube',
+    })
     sfxEngine.unlock()
   }, [executeAction])
 

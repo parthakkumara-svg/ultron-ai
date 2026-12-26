@@ -17,16 +17,16 @@ export const GOOGLE_OAUTH_SCOPES = [
 ].join(' ')
 
 export const GEMINI_MODELS = [
-  'gemini-3.8-flash',
-  'gemini-3.6-flash',
   'gemini-3.5-flash-lite',
+  'gemini-3.6-flash',
+  'gemini-3.8-flash',
   'gemini-flash-latest',
 ] as const
 
 export const MAX_CONTEXT_MESSAGES = 12
 export const MAX_STORED_MESSAGES = 80
 export const TTS_LEAD_IN_MS = 150
-export const REQUEST_TIMEOUT_MS = 25000
+export const REQUEST_TIMEOUT_MS = 12000
 export const TTS_TIMEOUT_MS = 18000
 
 export const DEFAULT_SYSTEM_PROMPT = `You are ULTRON — a sharp, futuristic, hyper-capable personal AI voice assistant.

@@ -50,9 +50,9 @@ interface GeminiListModelsResponse {
 }
 
 const MODELS_CACHE_TTL_MS = 10 * 60 * 1000
-const MODELS_DISCOVERY_TIMEOUT_MS = 5000
-const FALLBACK_DELAY_MS = 500
-const RETRY_SAME_MODEL_DELAY_MS = 1500
+const MODELS_DISCOVERY_TIMEOUT_MS = 2500
+const FALLBACK_DELAY_MS = 120
+const RETRY_SAME_MODEL_DELAY_MS = 350
 const MAX_FALLBACK_MODELS = 3
 
 const EXCLUDED_MODEL_TOKENS = [
@@ -273,12 +273,13 @@ function mergeFallbackOrder(
       .filter((id) => !seen.has(id))
       .sort((a, b) => {
         const score = (id: string) => {
-          if (id === 'gemini-flash-latest') return 0
+          if (id.includes('3.5-flash-lite')) return 0
           if (id.includes('flash-lite')) return 1
           if (id.includes('3.6-flash')) return 2
-          if (id.includes('3.7-flash')) return 3
-          if (id.includes('gemini-3')) return 4
-          return 5
+          if (id.includes('3.8-flash')) return 3
+          if (id === 'gemini-flash-latest') return 4
+          if (id.includes('gemini-3')) return 5
+          return 6
         }
         return score(a) - score(b)
       })
@@ -532,7 +533,7 @@ export async function generateUltronReply(
   const primaryModel = GEMINI_MODELS[0]
   const attempts: GeminiAttemptFailure[] = []
 
-  // 1. Try primary model (gemini-3.8-flash)
+  // 1. Try primary model (gemini-3.5-flash-lite — fastest & most reliable)
   const primaryResult = await requestGeminiModel(
     primaryModel,
     apiKey,
@@ -559,24 +560,23 @@ export async function generateUltronReply(
     })
   }
 
-  // 2. Discover currently available Flash fallback models for this API key via /models
-  onRetry?.({
-    attempt: 1,
-    maxRetries: MAX_FALLBACK_MODELS,
-    delayMs: FALLBACK_DELAY_MS,
-    reason: `${primaryResult.retryReason || `HTTP ${primaryResult.status}`} · Finding fallback`,
-    model: primaryModel,
-    status: primaryResult.status,
-  })
+  // 2. Immediately try cached discovered order or curated Flash fallbacks (no blocking /models call first)
+  const curatedFallbacks = GEMINI_MODELS.filter((m) => m !== primaryModel)
+  const hasWarmCache =
+    cachedModels !== null &&
+    cachedModels.apiKey === apiKey &&
+    Date.now() - cachedModels.fetchedAt < MODELS_CACHE_TTL_MS
 
-  const fallbackModels = await discoverFallbackFlashModels(apiKey, primaryModel, signal)
-  const candidateQueue =
-    fallbackModels.length > 0 ? fallbackModels : [primaryModel]
+  const triedModels = new Set<string>([primaryModel])
+  const candidateQueue = hasWarmCache
+    ? mergeFallbackOrder(curatedFallbacks, cachedModels!.models, primaryModel)
+    : curatedFallbacks.slice(0, MAX_FALLBACK_MODELS)
 
   let lastResult = primaryResult
 
   for (let i = 0; i < candidateQueue.length; i += 1) {
     const model = candidateQueue[i]
+    triedModels.add(model)
     const delayMs = model === primaryModel ? RETRY_SAME_MODEL_DELAY_MS : FALLBACK_DELAY_MS
 
     onRetry?.({
@@ -607,6 +607,40 @@ export async function generateUltronReply(
 
     if (!result.canFallback) {
       break
+    }
+  }
+
+  // 3. Only if all curated fallbacks failed and cache was cold, check /models for any extra live Flash model
+  if (!hasWarmCache && lastResult.canFallback) {
+    const discovered = await discoverFallbackFlashModels(apiKey, primaryModel, signal)
+    const extraModel = discovered.find((m) => !triedModels.has(m))
+    if (extraModel) {
+      onRetry?.({
+        attempt: candidateQueue.length + 1,
+        maxRetries: candidateQueue.length + 1,
+        delayMs: FALLBACK_DELAY_MS,
+        reason: `Trying ${extraModel}`,
+        model: extraModel,
+        status: lastResult.status,
+      })
+      await sleepWithSignal(FALLBACK_DELAY_MS, signal)
+      const extraResult = await requestGeminiModel(
+        extraModel,
+        apiKey,
+        systemInstruction,
+        contents,
+        signal,
+      )
+      if (extraResult.text) {
+        console.info(`[ULTRON Gemini] Succeeded using discovered fallback model: ${extraModel}`)
+        return { rawText: extraResult.text, modelUsed: extraModel }
+      }
+      lastResult = extraResult
+      attempts.push({
+        model: extraModel,
+        status: extraResult.status,
+        rawMessage: extraResult.rawMessage || extraResult.errorMessage || 'Unknown error',
+      })
     }
   }
 

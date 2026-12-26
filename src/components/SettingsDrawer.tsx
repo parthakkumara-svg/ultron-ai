@@ -161,7 +161,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                 </button>
               </div>
               <p className="text-[10px] text-white/38">
-                Primary: <span className="font-mono text-white/55">gemini-3.8-flash</span> · Auto-switches to available Flash fallbacks on HTTP 429/503.
+                Primary: <span className="font-mono text-white/55">gemini-3.5-flash-lite</span> · Fast-switches to Flash fallbacks on HTTP 429/503.
               </p>
             </div>
 

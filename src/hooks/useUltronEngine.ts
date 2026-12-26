@@ -18,6 +18,7 @@ import {
 } from '../services/googleAuth'
 import { createCalendarEvent, listUpcomingCalendarEvents } from '../services/googleCalendar'
 import { sfxEngine } from '../services/sfx'
+import { matchLocalSiteIntent } from '../services/siteOpener'
 import {
   getSpeechRecognitionCtor,
   isSpeechRecognitionSupported,
@@ -792,6 +793,60 @@ export function useUltronEngine() {
       setTestingVoice(false)
       setInlineError(null)
       setRetryStatus(null)
+
+      // Fast-path universal site opener & in-site search synchronously inside user gesture
+      // (avoids pop-up blocks for typed commands and bypasses Gemini API latency completely)
+      const localSite = matchLocalSiteIntent(prompt, settingsRef.current.languageMode)
+      if (localSite) {
+        executeAction(localSite.action)
+
+        const userMessage: ChatMessage = {
+          id: makeId('msg-u'),
+          role: 'user',
+          text: prompt,
+          timestamp: Date.now(),
+        }
+        const modelMessage: ChatMessage = {
+          id: makeId('msg-m'),
+          role: 'model',
+          text: localSite.displayText,
+          timestamp: Date.now(),
+          action: localSite.action,
+        }
+        setMessages((prev) => [...prev, userMessage, modelMessage].slice(-MAX_STORED_MESSAGES))
+
+        stateRef.current = 'SPEAKING'
+        setAssistantState('SPEAKING')
+        setLiveTranscript('')
+
+        try {
+          await ttsEngine.speak({
+            text: localSite.spokenText,
+            settings: settingsRef.current,
+            onFallbackNotice: (title, message) => {
+              pushToast({
+                kind: 'warning',
+                title,
+                message,
+                durationMs: 6500,
+              })
+            },
+          })
+        } finally {
+          if (myTurnId === turnIdRef.current) {
+            if (requestAbortRef.current === abortController) {
+              requestAbortRef.current = null
+            }
+            setRetryStatus(null)
+            stateRef.current = 'IDLE'
+            setAssistantState('IDLE')
+            setLiveTranscript('')
+            scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
+          }
+        }
+        return
+      }
+
       setLiveTranscript(prompt)
       stateRef.current = 'THINKING'
       setAssistantState('THINKING')

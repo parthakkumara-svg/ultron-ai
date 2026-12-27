@@ -8,12 +8,18 @@ import {
   MAX_STORED_MESSAGES,
 } from '../constants/defaults'
 import { parseGeminiResponse } from '../services/actionParser'
-import { GeminiError, generateUltronReply } from '../services/gemini'
+import { GeminiError } from '../services/gemini'
 import {
   formatEmailsForGemini,
   listGmailMessages,
   matchLocalGmailIntent,
 } from '../services/gmail'
+import {
+  classifyAgentRole,
+  evaluateGuardianSafety,
+  generateOrchestratedReply,
+  matchGuardianConfirmation,
+} from '../services/orchestrator'
 import {
   consumeGoogleOAuthRedirect,
   GoogleApiError,
@@ -69,6 +75,7 @@ import { getYouTubeChannelStats, searchYouTubeVideos } from '../services/youtube
 import type {
   ActionResultData,
   ActiveTimer,
+  AgentRole,
   AssistantState,
   ChatMessage,
   GoogleAuthSession,
@@ -134,6 +141,8 @@ export interface UltronBridgeResult {
   actionUrl?: string
   actionLabel?: string
   targetBrowser?: 'chrome' | 'edge' | 'firefox' | 'brave'
+  agentRole?: AgentRole
+  guardianPending?: boolean
   hasGeminiKey: boolean
   updatedAt: number
 }
@@ -199,11 +208,13 @@ export function useUltronEngine() {
   const [timers, setTimers] = useState<ActiveTimer[]>([])
   const [wakeStatus, setWakeStatus] = useState<WakeStatus>('off')
   const [followUpActive, setFollowUpActive] = useState(false)
+  const [activeAgent, setActiveAgent] = useState<AgentRole | null>(null)
   const [speechSupported] = useState<boolean>(() => isSpeechRecognitionSupported())
 
   const isMountedRef = useRef(true)
   const stateRef = useRef<AssistantState>('IDLE')
   const followUpActiveRef = useRef(false)
+  const pendingGuardianPromptRef = useRef<string | null>(null)
   const settingsRef = useRef<UltronSettings>(settings)
   const messagesRef = useRef<ChatMessage[]>(messages)
   const notesRef = useRef<UltronNote[]>(notes)
@@ -955,10 +966,11 @@ export function useUltronEngine() {
                   userPrompt || 'Summarize my recent emails',
                   action.query || (action.unreadOnly ? 'unread' : 'recent'),
                 )
-                const summaryRes = await generateUltronReply(
+                const summaryRes = await generateOrchestratedReply(
                   emailContext,
                   [],
                   settingsRef.current,
+                  'OPERATOR',
                   signal,
                 )
                 const cleanSummary = parseGeminiResponse(summaryRes.rawText)
@@ -1123,6 +1135,7 @@ export function useUltronEngine() {
         isUserGesture?: boolean
         skipTts?: boolean
         externalUrlOpen?: boolean
+        guardianApproved?: boolean
         onTurnComplete?: (result: {
           status: 'done' | 'error'
           reply: string
@@ -1132,6 +1145,8 @@ export function useUltronEngine() {
           actionUrl?: string
           actionLabel?: string
           targetBrowser?: 'chrome' | 'edge' | 'firefox' | 'brave'
+          agentRole?: AgentRole
+          guardianPending?: boolean
         }) => void
       },
     ) => {
@@ -1146,12 +1161,14 @@ export function useUltronEngine() {
         actionUrl?: string
         actionLabel?: string
         targetBrowser?: 'chrome' | 'edge' | 'firefox' | 'brave'
+        agentRole?: AgentRole
+        guardianPending?: boolean
       }) => {
         preMatched?.onTurnComplete?.(result)
       }
 
-      const prompt = rawInput.trim()
-      if (!prompt) {
+      const rawPrompt = rawInput.trim()
+      if (!rawPrompt) {
         setRetryStatus(null)
         setAssistantState('IDLE')
         setLiveTranscript('')
@@ -1160,13 +1177,14 @@ export function useUltronEngine() {
         return
       }
 
-      if (matchStopInterrupt(prompt) && stateRef.current === 'SPEAKING') {
+      if (matchStopInterrupt(rawPrompt) && stateRef.current === 'SPEAKING') {
         stopBargeInListener()
         ttsEngine.stop()
         setReplayingMessageId(null)
         setTestingVoice(false)
         setRetryStatus(null)
         setLiveTranscript('')
+        setActiveAgent(null)
         stateRef.current = 'IDLE'
         setAssistantState('IDLE')
         scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
@@ -1222,6 +1240,7 @@ export function useUltronEngine() {
           return
         }
 
+        setActiveAgent(null)
         stateRef.current = 'IDLE'
         setAssistantState('IDLE')
         // Guarantee clean 300ms wake-word restart after TTS or error ends
@@ -1239,11 +1258,122 @@ export function useUltronEngine() {
       setInlineError(null)
       setRetryStatus(null)
 
+      // Guardian safety check: handle pending voice confirmation or block destructive/external actions
+      let prompt = rawPrompt
+      let guardianBypass = Boolean(preMatched?.guardianApproved)
+      if (!guardianBypass && pendingGuardianPromptRef.current) {
+        const decision = matchGuardianConfirmation(rawPrompt)
+        const pendingAction = pendingGuardianPromptRef.current
+        pendingGuardianPromptRef.current = null
+
+        if (decision === 'confirm') {
+          prompt = pendingAction
+          guardianBypass = true
+          console.info(`[ULTRON Guardian] Confirmed action: "${prompt}"`)
+        } else if (decision === 'cancel') {
+          const cancelReply = 'Cancel कर दिया boss। कोई action execute नहीं किया।'
+          setActiveAgent('OPERATOR')
+          appendMessages([
+            {
+              id: makeId('msg-u'),
+              role: 'user',
+              text: rawPrompt,
+              timestamp: Date.now(),
+            },
+            {
+              id: makeId('msg-m'),
+              role: 'model',
+              text: cancelReply,
+              timestamp: Date.now(),
+              modelUsed: 'guardian',
+              agentRole: 'OPERATOR',
+            },
+          ])
+          notifyComplete({
+            status: 'done',
+            reply: cancelReply,
+            speechText: cancelReply,
+            modelUsed: 'guardian',
+            agentRole: 'OPERATOR',
+          })
+          try {
+            if (!skipTts) {
+              stateRef.current = 'SPEAKING'
+              setAssistantState('SPEAKING')
+              setLiveTranscript('')
+              await ttsEngine.speak({
+                text: cancelReply,
+                settings: settingsRef.current,
+                onFallbackNotice: (title, message) => {
+                  pushToast({ kind: 'warning', title, message, durationMs: 6500 })
+                },
+              })
+              completedSpokenTurn = true
+            }
+          } finally {
+            finishTurnToFollowUpOrIdle()
+          }
+          return
+        }
+      }
+
+      if (!guardianBypass) {
+        const guardianHit = evaluateGuardianSafety(prompt)
+        if (guardianHit?.requiresConfirmation) {
+          pendingGuardianPromptRef.current = prompt
+          setActiveAgent('OPERATOR')
+          console.info(`[ULTRON Guardian] Confirmation required (${guardianHit.reason}): "${prompt}"`)
+          appendMessages([
+            {
+              id: makeId('msg-u'),
+              role: 'user',
+              text: prompt,
+              timestamp: Date.now(),
+            },
+            {
+              id: makeId('msg-m'),
+              role: 'model',
+              text: guardianHit.promptText,
+              timestamp: Date.now(),
+              modelUsed: 'guardian',
+              agentRole: 'OPERATOR',
+            },
+          ])
+          notifyComplete({
+            status: 'done',
+            reply: guardianHit.promptText,
+            speechText: guardianHit.promptText,
+            modelUsed: 'guardian',
+            agentRole: 'OPERATOR',
+            guardianPending: true,
+          })
+          try {
+            if (!skipTts) {
+              stateRef.current = 'SPEAKING'
+              setAssistantState('SPEAKING')
+              setLiveTranscript('')
+              await ttsEngine.speak({
+                text: guardianHit.promptText,
+                settings: settingsRef.current,
+                onFallbackNotice: (title, message) => {
+                  pushToast({ kind: 'warning', title, message, durationMs: 6500 })
+                },
+              })
+              completedSpokenTurn = true
+            }
+          } finally {
+            finishTurnToFollowUpOrIdle()
+          }
+          return
+        }
+      }
+
       // Fast-path universal site opener & in-site search (bypasses Gemini API latency completely).
       // When submitted via form/button, openUrlInNewTab() already ran synchronously inside submitTextCommand.
       const localSite =
         preMatched?.intent ?? matchLocalSiteIntent(prompt, settingsRef.current.languageMode)
       if (localSite) {
+        setActiveAgent('OPERATOR')
         executeAction(localSite.action, {
           openStatus: preMatched?.openStatus,
           isUserGesture: preMatched?.isUserGesture,
@@ -1262,6 +1392,8 @@ export function useUltronEngine() {
           text: localSite.displayText,
           timestamp: Date.now(),
           action: localSite.action,
+          modelUsed: 'local-site',
+          agentRole: 'OPERATOR',
         }
         appendMessages([userMessage, modelMessage])
 
@@ -1269,6 +1401,8 @@ export function useUltronEngine() {
           status: 'done',
           reply: localSite.displayText,
           speechText: localSite.spokenText,
+          modelUsed: 'local-site',
+          agentRole: 'OPERATOR',
           actionUrl: localSite.action.url,
           actionLabel: localSite.action.label,
           targetBrowser: localSite.action.browser,
@@ -1300,6 +1434,10 @@ export function useUltronEngine() {
         return
       }
 
+      const routedRole = classifyAgentRole(prompt)
+      setActiveAgent(routedRole)
+      console.info(`[ULTRON Orchestrator] [AGENT: ${routedRole}] "${prompt}"`)
+
       setLiveTranscript(prompt)
       stateRef.current = 'THINKING'
       setAssistantState('THINKING')
@@ -1318,6 +1456,7 @@ export function useUltronEngine() {
         // (e.g., "Mera email padh kar batao cal ka", "kal ke emails dikhao", "unread emails")
         const localGmail = matchLocalGmailIntent(prompt)
         if (localGmail) {
+          setActiveAgent('OPERATOR')
           const googleResult = await runGoogleAction(localGmail, prompt, abortController.signal)
           if (myTurnId !== turnIdRef.current) {
             notifyComplete({ status: 'done', reply: '' })
@@ -1332,6 +1471,7 @@ export function useUltronEngine() {
             action: localGmail,
             resultData: googleResult.resultData,
             modelUsed: googleResult.modelUsed,
+            agentRole: 'OPERATOR',
           }
           appendMessages([modelMessage])
 
@@ -1340,6 +1480,7 @@ export function useUltronEngine() {
             reply: googleResult.spokenText,
             speechText: googleResult.spokenText,
             modelUsed: googleResult.modelUsed,
+            agentRole: 'OPERATOR',
           })
 
           if (!skipTts) {
@@ -1364,10 +1505,11 @@ export function useUltronEngine() {
           return
         }
 
-        const result = await generateUltronReply(
+        const result = await generateOrchestratedReply(
           prompt,
           priorHistory,
           settingsRef.current,
+          routedRole,
           abortController.signal,
           ({ attempt, maxRetries, delayMs, reason }) => {
             if (myTurnId !== turnIdRef.current) return
@@ -1382,7 +1524,7 @@ export function useUltronEngine() {
         }
         setRetryStatus(null)
 
-        if (result.modelUsed !== GEMINI_MODELS[0]) {
+        if (result.provider === 'gemini' && result.modelUsed !== GEMINI_MODELS[0]) {
           pushToast({
             kind: 'info',
             title: 'Fallback Model Active',
@@ -1406,6 +1548,7 @@ export function useUltronEngine() {
         let finalSpeechText = parsed.speechText
         let resultData: ActionResultData | undefined
         let finalModelUsed = result.modelUsed
+        let finalAgentRole: AgentRole = result.agentRole
 
         if (parsed.action) {
           if (
@@ -1415,6 +1558,8 @@ export function useUltronEngine() {
             parsed.action.type === 'youtube_search' ||
             parsed.action.type === 'gmail_list'
           ) {
+            finalAgentRole = 'OPERATOR'
+            setActiveAgent('OPERATOR')
             const googleResult = await runGoogleAction(
               parsed.action,
               prompt,
@@ -1437,11 +1582,15 @@ export function useUltronEngine() {
             parsed.action.type === 'note_delete' ||
             parsed.action.type === 'note_clear'
           ) {
+            finalAgentRole = 'OPERATOR'
+            setActiveAgent('OPERATOR')
             const noteResult = runNoteAction(parsed.action)
             finalDisplayText = noteResult.spokenText
             finalSpeechText = noteResult.spokenText
             resultData = noteResult.resultData
           } else {
+            finalAgentRole = 'OPERATOR'
+            setActiveAgent('OPERATOR')
             executeAction(parsed.action, { externalUrlOpen })
           }
         }
@@ -1454,6 +1603,7 @@ export function useUltronEngine() {
           action: parsed.action ?? undefined,
           resultData,
           modelUsed: finalModelUsed,
+          agentRole: finalAgentRole,
         }
         appendMessages([modelMessage])
 
@@ -1462,6 +1612,7 @@ export function useUltronEngine() {
           reply: finalDisplayText,
           speechText: finalSpeechText,
           modelUsed: finalModelUsed,
+          agentRole: finalAgentRole,
           ...(parsed.action?.type === 'open_url'
             ? {
                 actionUrl: parsed.action.url,
@@ -1822,6 +1973,8 @@ export function useUltronEngine() {
     setTestingVoice(false)
     setRetryStatus(null)
     setLiveTranscript('')
+    setActiveAgent(null)
+    pendingGuardianPromptRef.current = null
     stateRef.current = 'IDLE'
     setAssistantState('IDLE')
     scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
@@ -2741,6 +2894,8 @@ export function useUltronEngine() {
               actionUrl: res.actionUrl,
               actionLabel: res.actionLabel,
               targetBrowser: res.targetBrowser,
+              agentRole: res.agentRole,
+              guardianPending: res.guardianPending,
               hasGeminiKey: settingsRef.current.geminiApiKey.trim().length > 0,
               updatedAt: Date.now(),
             })
@@ -2795,6 +2950,7 @@ export function useUltronEngine() {
     timers,
     wakeStatus,
     followUpActive,
+    activeAgent,
     speechSupported,
     toggleListening,
     stopAll,

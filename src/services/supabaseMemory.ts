@@ -1,6 +1,6 @@
 import { createClient, type RealtimeChannel, type SupabaseClient } from '@supabase/supabase-js'
 import { MAX_STORED_MESSAGES } from '../constants/defaults'
-import type { ChatMessage } from '../types/ultron'
+import type { AgentRole, ChatMessage } from '../types/ultron'
 
 export const SUPABASE_MEMORY_TABLE = 'ultron_memory'
 
@@ -47,6 +47,36 @@ function getClient(): SupabaseClient | null {
   return supabaseClient
 }
 
+const VALID_AGENT_ROLES = new Set<AgentRole>(['OPERATOR', 'CREATOR', 'RESEARCHER', 'GENERAL'])
+
+function encodeModelWithRole(msg: ChatMessage): string | null {
+  const model = msg.modelUsed?.trim() || ''
+  if (msg.agentRole && VALID_AGENT_ROLES.has(msg.agentRole)) {
+    return `${msg.agentRole}|${model}`
+  }
+  return model || null
+}
+
+function decodeModelWithRole(raw: string | null | undefined): {
+  agentRole?: AgentRole
+  modelUsed?: string
+} {
+  if (typeof raw !== 'string' || !raw.trim()) return {}
+  const trimmed = raw.trim()
+  const pipeIdx = trimmed.indexOf('|')
+  if (pipeIdx > 0) {
+    const maybeRole = trimmed.slice(0, pipeIdx).toUpperCase() as AgentRole
+    if (VALID_AGENT_ROLES.has(maybeRole)) {
+      const model = trimmed.slice(pipeIdx + 1).trim()
+      return {
+        agentRole: maybeRole,
+        modelUsed: model || undefined,
+      }
+    }
+  }
+  return { modelUsed: trimmed }
+}
+
 function rowToChatMessage(row: unknown): ChatMessage | null {
   if (!row || typeof row !== 'object') return null
   const r = row as Partial<SupabaseMemoryRow>
@@ -61,12 +91,14 @@ function rowToChatMessage(row: unknown): ChatMessage | null {
   const ts = typeof r.timestamp === 'number' ? r.timestamp : Number(r.timestamp)
   if (!Number.isFinite(ts)) return null
 
+  const { agentRole, modelUsed } = decodeModelWithRole(r.model)
   return {
     id: r.id,
     role: r.role,
     text: r.text,
     timestamp: ts,
-    modelUsed: typeof r.model === 'string' && r.model.trim() ? r.model : undefined,
+    modelUsed,
+    ...(agentRole ? { agentRole } : {}),
   }
 }
 
@@ -75,7 +107,7 @@ function chatMessageToRow(msg: ChatMessage): SupabaseMemoryRow {
     id: msg.id,
     role: msg.role,
     text: msg.text,
-    model: msg.modelUsed ?? null,
+    model: encodeModelWithRole(msg),
     timestamp: Math.round(msg.timestamp),
   }
 }

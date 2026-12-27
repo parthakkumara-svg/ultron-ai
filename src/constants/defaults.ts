@@ -94,6 +94,7 @@ export const DEFAULT_SETTINGS: UltronSettings = {
   geminiApiKey: '',
   elevenLabsApiKey: '',
   elevenLabsVoiceId: '',
+  groqApiKey: '',
   googleClientId: '',
   systemPrompt: DEFAULT_SYSTEM_PROMPT,
   languageMode: 'hinglish',

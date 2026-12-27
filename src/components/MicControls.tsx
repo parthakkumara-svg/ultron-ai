@@ -2,11 +2,12 @@ import React from 'react'
 import { AlertCircle, Mic, MicOff, Square, X } from 'lucide-react'
 import type { WakeStatus } from '../hooks/useUltronEngine'
 import type { VoiceLockLastMatch } from '../services/voiceLock'
-import type { AssistantState } from '../types/ultron'
+import type { AgentRole, AssistantState } from '../types/ultron'
 
 interface MicControlsProps {
   state: AssistantState
   followUpActive?: boolean
+  activeAgent?: AgentRole | null
   liveTranscript: string
   retryStatus: string | null
   inlineError: string | null
@@ -26,9 +27,17 @@ const STATUS_LABEL: Record<AssistantState, string> = {
   SPEAKING: 'SPEAKING...',
 }
 
+const AGENT_BADGE_STYLE: Record<AgentRole, string> = {
+  OPERATOR: 'border-sky-400/40 bg-sky-500/15 text-sky-200',
+  CREATOR: 'border-fuchsia-400/40 bg-fuchsia-500/15 text-fuchsia-200',
+  RESEARCHER: 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200',
+  GENERAL: 'border-crimson/45 bg-crimson/15 text-rose-200',
+}
+
 export const MicControls: React.FC<MicControlsProps> = ({
   state,
   followUpActive = false,
+  activeAgent = null,
   liveTranscript,
   retryStatus,
   inlineError,
@@ -64,6 +73,17 @@ export const MicControls: React.FC<MicControlsProps> = ({
       >
         {isRetrying ? 'RETRYING...' : isFollowUp ? 'FOLLOW-UP...' : STATUS_LABEL[state]}
       </p>
+
+      {/* Active Multi-Agent Role badge during command processing/reply */}
+      {activeAgent && (state === 'THINKING' || state === 'SPEAKING') && (
+        <span
+          id="ultron-active-agent-badge"
+          className={`mt-2 inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[9px] font-semibold tracking-[0.18em] uppercase ${AGENT_BADGE_STYLE[activeAgent]}`}
+        >
+          <span className="h-1.5 w-1.5 rounded-full bg-current opacity-85" />
+          AGENT: {activeAgent}
+        </span>
+      )}
 
       {/* Brief biometric voiceprint match score badge */}
       {voiceLockLastMatch && (

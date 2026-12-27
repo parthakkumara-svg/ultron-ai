@@ -21,6 +21,7 @@ export function loadSettings(): UltronSettings {
         typeof parsed.elevenLabsApiKey === 'string' ? parsed.elevenLabsApiKey : '',
       elevenLabsVoiceId:
         typeof parsed.elevenLabsVoiceId === 'string' ? parsed.elevenLabsVoiceId : '',
+      groqApiKey: typeof parsed.groqApiKey === 'string' ? parsed.groqApiKey : '',
       googleClientId:
         typeof parsed.googleClientId === 'string' ? parsed.googleClientId : '',
       systemPrompt:

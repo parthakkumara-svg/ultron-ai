@@ -1,5 +1,7 @@
 export type AssistantState = 'IDLE' | 'LISTENING' | 'THINKING' | 'SPEAKING'
 
+export type AgentRole = 'OPERATOR' | 'CREATOR' | 'RESEARCHER' | 'GENERAL'
+
 export type LanguageMode = 'hinglish' | 'english' | 'hindi'
 
 export type TonePreset = 'casual' | 'formal'
@@ -8,6 +10,7 @@ export interface UltronSettings {
   geminiApiKey: string
   elevenLabsApiKey: string
   elevenLabsVoiceId: string
+  groqApiKey: string
   googleClientId: string
   systemPrompt: string
   languageMode: LanguageMode
@@ -163,6 +166,7 @@ export interface ChatMessage {
   action?: UltronAction
   resultData?: ActionResultData
   modelUsed?: string
+  agentRole?: AgentRole
 }
 
 export interface ActiveTimer {

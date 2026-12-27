@@ -468,10 +468,31 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
                           isUser ? 'flex-row-reverse' : 'flex-row'
                         }`}
                       >
-                        <span className="font-mono text-[9px] text-white/32">
-                          {isUser
-                            ? 'YOU'
-                            : `ULTRON${msg.modelUsed ? ` · ${msg.modelUsed.replace('gemini-', '')}` : ''}`}{' '}
+                        <span className="inline-flex flex-wrap items-center gap-1.5 font-mono text-[9px] text-white/32">
+                          {isUser ? (
+                            'YOU'
+                          ) : (
+                            <>
+                              {msg.agentRole && (
+                                <span
+                                  className={`rounded border px-1.5 py-[1px] font-mono text-[8px] font-semibold tracking-[0.12em] uppercase ${
+                                    msg.agentRole === 'OPERATOR'
+                                      ? 'border-sky-400/35 bg-sky-500/15 text-sky-200'
+                                      : msg.agentRole === 'CREATOR'
+                                        ? 'border-fuchsia-400/35 bg-fuchsia-500/15 text-fuchsia-200'
+                                        : msg.agentRole === 'RESEARCHER'
+                                          ? 'border-emerald-400/35 bg-emerald-500/15 text-emerald-200'
+                                          : 'border-crimson/35 bg-crimson/15 text-rose-200'
+                                  }`}
+                                >
+                                  {msg.agentRole}
+                                </span>
+                              )}
+                              <span>
+                                {`ULTRON${msg.modelUsed ? ` · ${msg.modelUsed.replace('gemini-', '')}` : ''}`}
+                              </span>
+                            </>
+                          )}{' '}
                           · {formatTime(msg.timestamp)}
                         </span>
 

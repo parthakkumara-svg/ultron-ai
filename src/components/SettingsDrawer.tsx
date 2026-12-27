@@ -185,11 +185,13 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   const [activeTab, setActiveTab] = useState<SettingsTabId>('api-keys')
   const [showGeminiKey, setShowGeminiKey] = useState(false)
   const [showElevenKey, setShowElevenKey] = useState(false)
+  const [showGroqKey, setShowGroqKey] = useState(false)
   const [confirmClear, setConfirmClear] = useState(false)
 
   const activeItem = ALL_NAV_ITEMS.find((item) => item.id === activeTab) ?? ALL_NAV_ITEMS[0]
   const hasGeminiKey = settings.geminiApiKey.trim().length > 0
   const hasElevenKey = settings.elevenLabsApiKey.trim().length > 0
+  const hasGroqKey = settings.groqApiKey.trim().length > 0
 
   const handleClearClick = () => {
     if (!confirmClear) {
@@ -518,6 +520,49 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     </div>
                     <p className="text-[11px] leading-relaxed text-white/42">
                       Powers studio multilingual speech synthesis. Falls back automatically to browser speech if unset or out of quota.
+                    </p>
+                  </div>
+
+                  <div className="rounded-2xl border border-white/8 bg-white/[0.025] p-4 space-y-2 md:p-5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="groq-api-key"
+                        className="block text-xs font-semibold text-white/90"
+                      >
+                        Groq API Key (Fast Router)
+                      </label>
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.12em] ${
+                          hasGroqKey
+                            ? 'border-emerald-400/35 bg-emerald-500/12 text-emerald-300'
+                            : 'border-white/12 bg-white/[0.04] text-white/45'
+                        }`}
+                      >
+                        {hasGroqKey ? 'Configured' : 'Optional'}
+                      </span>
+                    </div>
+                    <div className="relative">
+                      <input
+                        id="groq-api-key"
+                        type={showGroqKey ? 'text' : 'password'}
+                        value={settings.groqApiKey}
+                        onChange={(e) => onUpdate({ groqApiKey: e.target.value })}
+                        placeholder="gsk_..."
+                        autoComplete="off"
+                        spellCheck={false}
+                        className="w-full rounded-xl border border-white/12 bg-black/55 py-2.5 pl-3.5 pr-10 font-mono text-xs text-white placeholder:text-white/25 transition-colors focus:border-crimson/65 focus:outline-none focus:ring-1 focus:ring-crimson/40"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowGroqKey((v) => !v)}
+                        aria-label={showGroqKey ? 'Hide Groq API key' : 'Show Groq API key'}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer p-1 text-white/45 transition-colors hover:text-white"
+                      >
+                        {showGroqKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-white/42">
+                      Optional multi-engine key for ultra-fast <span className="font-mono text-white/65">GENERAL</span> routing and automatic failover if Gemini hits a rate limit.
                     </p>
                   </div>
 

@@ -103,6 +103,7 @@ export function App() {
           <MicControls
             state={engine.assistantState}
             followUpActive={engine.followUpActive}
+            activeAgent={engine.activeAgent}
             liveTranscript={engine.liveTranscript}
             retryStatus={engine.retryStatus}
             inlineError={engine.inlineError}

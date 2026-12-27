@@ -137,7 +137,7 @@ function getLocalIsoWithOffset(date: Date): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}${sign}${offsetHours}:${offsetMins}`
 }
 
-function buildSystemInstruction(settings: UltronSettings): string {
+function buildSystemInstruction(settings: UltronSettings, roleDirective?: string): string {
   const now = new Date()
   let timeZone = 'Asia/Kolkata'
   try {
@@ -147,12 +147,16 @@ function buildSystemInstruction(settings: UltronSettings): string {
   }
   const timeContext = `Current local date/time: ${getLocalIsoWithOffset(now)} (${now.toLocaleDateString(undefined, { weekday: 'long' })}, timezone: ${timeZone}).`
 
-  return [
+  const sections = [
     settings.systemPrompt.trim(),
     timeContext,
     LANGUAGE_DIRECTIVES[settings.languageMode],
     TONE_DIRECTIVES[settings.tonePreset],
-  ].join('\n\n')
+  ]
+  if (roleDirective?.trim()) {
+    sections.push(roleDirective.trim())
+  }
+  return sections.join('\n\n')
 }
 
 function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
@@ -522,13 +526,14 @@ export async function generateUltronReply(
   settings: UltronSettings,
   signal?: AbortSignal,
   onRetry?: GeminiRetryHandler,
+  roleDirective?: string,
 ): Promise<GeminiResult> {
   const apiKey = settings.geminiApiKey.trim()
   if (!apiKey) {
     throw new GeminiError('Gemini API key is missing. Open the Settings gear to add your key.')
   }
 
-  const systemInstruction = buildSystemInstruction(settings)
+  const systemInstruction = buildSystemInstruction(settings, roleDirective)
   const contents = buildConversationContents(history, userPrompt)
   const primaryModel = GEMINI_MODELS[0]
   const attempts: GeminiAttemptFailure[] = []

@@ -79,6 +79,11 @@ ENV_PATH = BASE_DIR / ".env"
 LOG_PATH = BASE_DIR / "overlay.log"
 PROFILE_DIR = BASE_DIR / ".orb-web-profile"
 
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
+
+from orchestrator import VALID_ROLES, classify_with_optional_groq
+
 load_dotenv(ENV_PATH)
 
 # Safe file logging so pythonw.exe (where stdout/stderr are None) never crashes
@@ -91,6 +96,7 @@ logger = logging.getLogger("ultron-orb")
 
 ELEVENLABS_API_KEY = os.getenv("ELEVENLABS_API_KEY", "").strip()
 ELEVENLABS_VOICE_ID = os.getenv("ELEVENLABS_VOICE_ID", "").strip()
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 ULTRON_WEB_URL = os.getenv("ULTRON_WEB_URL", "https://ultron-ai-six-sigma.vercel.app").strip()
 
 BRIDGE_POLL_INTERVAL_MS = 180
@@ -1736,12 +1742,25 @@ class VoiceController(QObject):
                         self.hide_subtitle.emit()
                     return
 
+                agent_role = classify_with_optional_groq(query, GROQ_API_KEY)
+                _console_log(f"[AGENT: {agent_role}] {query}")
+
                 self._set_state(STATE_THINKING)
-                self.subtitle_changed.emit(f"“{query}”", "Thinking...", 0)
+                self.subtitle_changed.emit(f"AGENT · {agent_role}", f"“{query}”", 0)
 
                 _req_id, res = self._ask_web_ultron(query)
                 if self._quit_event.is_set() or self._cancel_event.is_set():
                     return
+
+                bridge_role = str(res.get("agentRole") or "").strip().upper()
+                if bridge_role in VALID_ROLES and bridge_role != agent_role:
+                    agent_role = bridge_role
+                    _console_log(f"[AGENT: {agent_role}] (routed by web orchestrator)")
+
+                guardian_pending = bool(res.get("guardianPending"))
+                if guardian_pending:
+                    _console_log(f'[GUARDIAN: CONFIRM REQUIRED] "{query}"')
+                pill_header = "GUARDIAN · CONFIRM" if guardian_pending else f"ULTRON · {agent_role}"
 
                 # Open URL actions in Google Chrome by default (or explicitly requested browser)
                 # using a detached subprocess so closing the browser never exits the orb.
@@ -1756,7 +1775,7 @@ class VoiceController(QObject):
                 reply = (res.get("speechText") or res.get("reply") or "").strip()
                 web_loaded = bool(res.get("_webBridgeLoaded"))
                 if not reply:
-                    self.subtitle_changed.emit(f"“{query}”", "Done.", 2400)
+                    self.subtitle_changed.emit(pill_header, "Done.", 2400)
                     return
 
                 if res.get("status") == "error" and not res.get("hasGeminiKey", True):
@@ -1772,7 +1791,7 @@ class VoiceController(QObject):
                         self._last_bridge_tts_provider = ""
                         self._last_bridge_tts_error = ""
                     self._set_state(STATE_SPEAKING)
-                    self.subtitle_changed.emit(f"“{query}”", display_reply, 0)
+                    self.subtitle_changed.emit(pill_header, display_reply, 0)
                     finished_speech = self._speech_done_event.wait(timeout=46.0)
                     with self._response_lock:
                         tts_provider = self._last_bridge_tts_provider
@@ -1791,7 +1810,7 @@ class VoiceController(QObject):
                             )
                 else:
                     self._set_state(STATE_SPEAKING)
-                    self.subtitle_changed.emit(f"“{query}”", display_reply, 4500)
+                    self.subtitle_changed.emit(pill_header, display_reply, 4500)
                     if not self._quit_event.is_set() and not self._cancel_event.is_set():
                         self._speaker.enqueue(reply)
                         self._speaker.wait_until_idle(
@@ -1803,7 +1822,7 @@ class VoiceController(QObject):
                     return
 
                 if not turn_succeeded:
-                    self.subtitle_changed.emit(f"“{query}”", display_reply, 3800)
+                    self.subtitle_changed.emit(pill_header, display_reply, 3800)
                     return
 
                 # Chain smoothly into the next 7-second follow-up window (no wake word needed)

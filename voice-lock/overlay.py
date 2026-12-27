@@ -111,6 +111,9 @@ WAKE_SD_RMS_THRESHOLD = 0.008
 CMD_PAUSE_THRESHOLD = 0.62
 CMD_NON_SPEAKING_DURATION = 0.35
 
+FOLLOW_UP_WINDOW_SEC = 7.0
+FOLLOW_UP_ECHO_GUARD_SEC = 0.22
+
 WAKE_WORD_VARIANTS = ("jaago", "jago", "jagu", "jaagu", "jaag", "jag", "जागो", "जाग")
 WAKE_PATTERNS = [
     re.compile(
@@ -125,7 +128,12 @@ WAKE_PATTERNS = [
 ]
 
 STOP_PATTERN = re.compile(
-    r"^(?:(?:jaago|jago|jagu|jaagu|jaag|jag|जागो|जाग)[,.!\s]*)?(?:stop|chup|quiet|ruko|bas|shut\s*up)[.!?।]*$",
+    r"^(?:(?:hey|hay|ok|okay)\s+)?(?:jaago|jago|jagu|jaagu|jaag|jag|जागो|जाग|ultron)?[,.!\s]*"
+    r"(?:stop|chup|quiet|ruko|ruk\s+jao|ruk\s+ja|bas|bass|so\s+jao|so\s+ja|bye|bye\s+bye|"
+    r"good\s*bye|good\s*night|alvida|go\s+to\s+sleep|sleep|shut\s*up|be\s*quiet|"
+    r"bas\s+karo|bass\s+karo|band\s+karo|chup\s+ho\s*jao|chup\s+karo|shant|"
+    r"that'?s\s+all|never\s*mind|nothing|no\s+thanks|"
+    r"रुक\s+जाओ|रुक\s+जा|रुको|बस|सो\s+जाओ|सो\s+जा|बाय|अलविदा|चुप|शांत)[.!?।]*$",
     re.IGNORECASE | re.UNICODE,
 )
 
@@ -464,6 +472,8 @@ class UltronSpeaker:
         self._generation = 0
         self._queue: queue.Queue[Optional[tuple[int, str]]] = queue.Queue()
         self._worker_thread: Optional[threading.Thread] = None
+        self._idle_event = threading.Event()
+        self._idle_event.set()
         self._shutdown_requested = False
         self._pygame_ready = False
         self._active_sapi_engine = None
@@ -485,9 +495,12 @@ class UltronSpeaker:
             try:
                 item = self._queue.get(timeout=0.5)
             except queue.Empty:
+                if self._queue.empty():
+                    self._idle_event.set()
                 continue
             if item is None:
                 self._queue.task_done()
+                self._idle_event.set()
                 break
             item_gen, clean_text = item
             try:
@@ -500,6 +513,26 @@ class UltronSpeaker:
                 logger.exception("TTS worker recovered from unexpected error: %s", exc)
             finally:
                 self._queue.task_done()
+                if self._queue.empty():
+                    self._idle_event.set()
+
+    def wait_until_idle(
+        self,
+        timeout: float = 45.0,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> bool:
+        """Wait until queued TTS playback completes so follow-up listening never hears Ultron."""
+        deadline = time.monotonic() + timeout
+        while not self._idle_event.is_set():
+            if cancel_event is not None and cancel_event.is_set():
+                return False
+            if self._shutdown_requested:
+                return False
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            self._idle_event.wait(timeout=min(0.1, remaining))
+        return True
 
     def enqueue(self, text: str, interrupt: bool = False) -> None:
         """Queue a spoken reply safely so rapid responses never overlap or get dropped."""
@@ -512,6 +545,7 @@ class UltronSpeaker:
             if self._shutdown_requested:
                 return
             gen = self._generation
+        self._idle_event.clear()
         self._queue.put((gen, clean))
         self._ensure_worker()
 
@@ -539,6 +573,7 @@ class UltronSpeaker:
                 engine.stop()
             except Exception:
                 pass
+        self._idle_event.set()
 
     def shutdown(self) -> None:
         with self._gen_lock:
@@ -1544,98 +1579,158 @@ class VoiceController(QObject):
     ) -> None:
         if not self._busy_lock.acquire(blocking=False):
             return
+        import speech_recognition as sr
+
         try:
             self._cancel_event.clear()
             query = pre_captured_query.strip()
+            follow_up_mode = False
 
-            if not query:
-                self._set_state(STATE_LISTENING)
-                self.subtitle_changed.emit("LISTENING", "Speak now...", 0)
-                recognizer.pause_threshold = CMD_PAUSE_THRESHOLD
-                recognizer.non_speaking_duration = CMD_NON_SPEAKING_DURATION
-                audio = capture_utterance(
-                    recognizer,
-                    timeout=5.0,
-                    phrase_time_limit=8.5,
-                    stop_event=self._cancel_event,
-                    silence_stop_sec=CMD_PAUSE_THRESHOLD,
-                    persistent_source=persistent_source,
-                )
+            while not self._quit_event.is_set() and not self._cancel_event.is_set():
+                if not query:
+                    if follow_up_mode:
+                        # Clamp threshold right before follow-up so TTS speaker bleed never deafens the mic
+                        recognizer.energy_threshold = min(max(recognizer.energy_threshold, 90), 320)
+                        # Brief echo guard after TTS finishes so Ultron never hears its own tail
+                        if self._cancel_event.wait(timeout=FOLLOW_UP_ECHO_GUARD_SEC) or self._quit_event.is_set():
+                            return
+                        self._set_state(STATE_LISTENING)
+                        self.subtitle_changed.emit(
+                            "FOLLOW-UP",
+                            f"Listening for follow-up ({int(FOLLOW_UP_WINDOW_SEC)}s)...",
+                            0,
+                        )
+                        listen_timeout = FOLLOW_UP_WINDOW_SEC
+                        logger.info(
+                            "FOLLOW-UP ACTIVE — listening %.0fs without wake word...",
+                            FOLLOW_UP_WINDOW_SEC,
+                        )
+                    else:
+                        self._set_state(STATE_LISTENING)
+                        self.subtitle_changed.emit("LISTENING", "Speak now...", 0)
+                        listen_timeout = 5.0
+
+                    recognizer.pause_threshold = CMD_PAUSE_THRESHOLD
+                    recognizer.non_speaking_duration = CMD_NON_SPEAKING_DURATION
+                    try:
+                        audio = capture_utterance(
+                            recognizer,
+                            timeout=listen_timeout,
+                            phrase_time_limit=8.5,
+                            stop_event=self._cancel_event,
+                            silence_stop_sec=CMD_PAUSE_THRESHOLD,
+                            persistent_source=persistent_source,
+                        )
+                    except sr.WaitTimeoutError:
+                        if follow_up_mode:
+                            logger.info("Follow-up window timed out after silence — returning to WAKE ARMED.")
+                        self._set_state(STATE_IDLE)
+                        self.hide_subtitle.emit()
+                        return
+
+                    if self._quit_event.is_set() or self._cancel_event.is_set():
+                        return
+                    if audio is None:
+                        if follow_up_mode:
+                            logger.info("Follow-up window ended with silence — returning to WAKE ARMED.")
+                        self._set_state(STATE_IDLE)
+                        self.hide_subtitle.emit()
+                        return
+                    query = transcribe_audio(recognizer, audio, language="en-IN")
+
                 if self._quit_event.is_set() or self._cancel_event.is_set():
                     return
-                if audio is None:
-                    self._set_state(STATE_IDLE)
-                    self.hide_subtitle.emit()
+                if not query:
+                    if follow_up_mode:
+                        logger.info("No speech recognized during follow-up — returning to WAKE ARMED.")
+                        self.hide_subtitle.emit()
+                    else:
+                        self.subtitle_changed.emit("ULTRON", "Samajh nahi aaya, dobara bolo.", 2600)
                     return
-                query = transcribe_audio(recognizer, audio, language="en-IN")
 
-            if self._quit_event.is_set() or self._cancel_event.is_set():
-                return
-            if not query:
-                self.subtitle_changed.emit("ULTRON", "Samajh nahi aaya, dobara bolo.", 2600)
-                return
+                if STOP_PATTERN.match(query):
+                    logger.info("Stop/exit phrase '%s' received — returning to WAKE ARMED.", query)
+                    self._speaker.stop()
+                    self.bridge_cancel_requested.emit()
+                    if follow_up_mode:
+                        self.subtitle_changed.emit("WAKE ARMED", "Say “Jaago” anytime.", 1800)
+                    else:
+                        self.hide_subtitle.emit()
+                    return
 
-            if STOP_PATTERN.match(query):
-                self._speaker.stop()
-                self.bridge_cancel_requested.emit()
-                self.hide_subtitle.emit()
-                return
+                self._set_state(STATE_THINKING)
+                self.subtitle_changed.emit(f"“{query}”", "Thinking...", 0)
 
-            self._set_state(STATE_THINKING)
-            self.subtitle_changed.emit(f"“{query}”", "Thinking...", 0)
+                _req_id, res = self._ask_web_ultron(query)
+                if self._quit_event.is_set() or self._cancel_event.is_set():
+                    return
 
-            _req_id, res = self._ask_web_ultron(query)
-            if self._quit_event.is_set() or self._cancel_event.is_set():
-                return
+                # Open URL actions in Google Chrome by default (or explicitly requested browser)
+                # using a detached subprocess so closing the browser never exits the orb.
+                action_url = (res.get("actionUrl") or "").strip()
+                if action_url:
+                    open_url_in_browser(
+                        action_url,
+                        preferred_browser=res.get("targetBrowser"),
+                        query_hint=query,
+                    )
 
-            # Open URL actions in Google Chrome by default (or explicitly requested browser)
-            # using a detached subprocess so closing the browser never exits the orb.
-            action_url = (res.get("actionUrl") or "").strip()
-            if action_url:
-                open_url_in_browser(
-                    action_url,
-                    preferred_browser=res.get("targetBrowser"),
-                    query_hint=query,
-                )
+                reply = (res.get("speechText") or res.get("reply") or "").strip()
+                web_loaded = bool(res.get("_webBridgeLoaded"))
+                if not reply:
+                    self.subtitle_changed.emit(f"“{query}”", "Done.", 2400)
+                    return
 
-            reply = (res.get("speechText") or res.get("reply") or "").strip()
-            web_loaded = bool(res.get("_webBridgeLoaded"))
-            if not reply:
-                self.subtitle_changed.emit(f"“{query}”", "Done.", 2400)
-                return
+                if res.get("status") == "error" and not res.get("hasGeminiKey", True):
+                    hint = "Right-click orb → Show Mini Chat → Settings to add your Gemini key."
+                    self.subtitle_changed.emit("SETUP NEEDED", hint, 6000)
+                    return
 
-            if res.get("status") == "error" and not res.get("hasGeminiKey", True):
-                hint = "Right-click orb → Show Mini Chat → Settings to add your Gemini key."
-                self.subtitle_changed.emit("SETUP NEEDED", hint, 6000)
-                return
+                display_reply = (res.get("reply") or reply).strip()
+                turn_succeeded = res.get("status") == "done"
 
-            display_reply = (res.get("reply") or reply).strip()
-            if web_loaded and res.get("status") == "done":
-                with self._response_lock:
-                    self._last_bridge_tts_provider = ""
-                    self._last_bridge_tts_error = ""
-                self._set_state(STATE_SPEAKING)
-                self.subtitle_changed.emit(f"“{query}”", display_reply, 0)
-                finished_speech = self._speech_done_event.wait(timeout=46.0)
-                with self._response_lock:
-                    tts_provider = self._last_bridge_tts_provider
-                    tts_error = self._last_bridge_tts_error
-                if not self._quit_event.is_set() and not self._cancel_event.is_set():
-                    if not finished_speech or tts_provider == "none":
-                        logger.warning(
-                            "Web Ultron TTS silent/failed (provider=%r, error=%r) — using local pyttsx3 fallback.",
-                            tts_provider,
-                            tts_error,
-                        )
+                if web_loaded and turn_succeeded:
+                    with self._response_lock:
+                        self._last_bridge_tts_provider = ""
+                        self._last_bridge_tts_error = ""
+                    self._set_state(STATE_SPEAKING)
+                    self.subtitle_changed.emit(f"“{query}”", display_reply, 0)
+                    finished_speech = self._speech_done_event.wait(timeout=46.0)
+                    with self._response_lock:
+                        tts_provider = self._last_bridge_tts_provider
+                        tts_error = self._last_bridge_tts_error
+                    if not self._quit_event.is_set() and not self._cancel_event.is_set():
+                        if not finished_speech or tts_provider == "none":
+                            logger.warning(
+                                "Web Ultron TTS silent/failed (provider=%r, error=%r) — using local pyttsx3 fallback.",
+                                tts_provider,
+                                tts_error,
+                            )
+                            self._speaker.enqueue(reply)
+                            self._speaker.wait_until_idle(
+                                timeout=45.0,
+                                cancel_event=self._cancel_event,
+                            )
+                else:
+                    self._set_state(STATE_SPEAKING)
+                    self.subtitle_changed.emit(f"“{query}”", display_reply, 4500)
+                    if not self._quit_event.is_set() and not self._cancel_event.is_set():
                         self._speaker.enqueue(reply)
-            else:
-                self._set_state(STATE_SPEAKING)
-                self.subtitle_changed.emit(f"“{query}”", display_reply, 4500)
-                if not self._quit_event.is_set() and not self._cancel_event.is_set():
-                    self._speaker.enqueue(reply)
+                        self._speaker.wait_until_idle(
+                            timeout=45.0,
+                            cancel_event=self._cancel_event,
+                        )
 
-            if not self._quit_event.is_set() and not self._cancel_event.is_set():
-                self.subtitle_changed.emit(f"“{query}”", display_reply, 3800)
+                if self._quit_event.is_set() or self._cancel_event.is_set():
+                    return
+
+                if not turn_succeeded:
+                    self.subtitle_changed.emit(f"“{query}”", display_reply, 3800)
+                    return
+
+                # Chain smoothly into the next 7-second follow-up window (no wake word needed)
+                query = ""
+                follow_up_mode = True
         except Exception as exc:
             logger.exception("Error handling voice query: %s", exc)
             self.subtitle_changed.emit("ERROR", str(exc)[:110], 4200)

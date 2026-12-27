@@ -6,6 +6,7 @@ import type { AssistantState } from '../types/ultron'
 
 interface MicControlsProps {
   state: AssistantState
+  followUpActive?: boolean
   liveTranscript: string
   retryStatus: string | null
   inlineError: string | null
@@ -27,6 +28,7 @@ const STATUS_LABEL: Record<AssistantState, string> = {
 
 export const MicControls: React.FC<MicControlsProps> = ({
   state,
+  followUpActive = false,
   liveTranscript,
   retryStatus,
   inlineError,
@@ -40,6 +42,7 @@ export const MicControls: React.FC<MicControlsProps> = ({
 }) => {
   const isBusy = state === 'THINKING' || state === 'SPEAKING'
   const isListening = state === 'LISTENING'
+  const isFollowUp = isListening && followUpActive
   const isRetrying = state === 'THINKING' && Boolean(retryStatus)
 
   return (
@@ -52,12 +55,14 @@ export const MicControls: React.FC<MicControlsProps> = ({
             ? 'text-white/55'
             : isRetrying
               ? 'animate-pulse text-amber-300 drop-shadow-[0_0_12px_rgba(251,191,36,0.65)]'
-              : state === 'LISTENING'
-                ? 'text-crimson-core drop-shadow-[0_0_14px_rgba(255,44,72,0.85)]'
-                : 'text-crimson-bright drop-shadow-[0_0_12px_rgba(255,26,53,0.75)]'
+              : isFollowUp
+                ? 'animate-pulse text-rose-200 drop-shadow-[0_0_16px_rgba(255,44,72,0.95)]'
+                : state === 'LISTENING'
+                  ? 'text-crimson-core drop-shadow-[0_0_14px_rgba(255,44,72,0.85)]'
+                  : 'text-crimson-bright drop-shadow-[0_0_12px_rgba(255,26,53,0.75)]'
         }`}
       >
-        {isRetrying ? 'RETRYING...' : STATUS_LABEL[state]}
+        {isRetrying ? 'RETRYING...' : isFollowUp ? 'FOLLOW-UP...' : STATUS_LABEL[state]}
       </p>
 
       {/* Brief biometric voiceprint match score badge */}
@@ -84,12 +89,28 @@ export const MicControls: React.FC<MicControlsProps> = ({
       {shortcuts && <div className="mt-5 w-full flex justify-center">{shortcuts}</div>}
 
       {/* Sleek mic toggle button below shortcuts */}
-      <div className={`${shortcuts ? 'mt-4' : 'mt-6'} flex items-center justify-center`}>
+      <div className={`${shortcuts ? 'mt-4' : 'mt-6'} relative flex items-center justify-center`}>
+        {isListening && (
+          <span
+            aria-hidden="true"
+            className={`pointer-events-none absolute h-14 w-14 sm:h-[60px] sm:w-[60px] rounded-full border animate-ping ${
+              isFollowUp ? 'border-rose-300/75' : 'border-crimson-bright/60'
+            }`}
+          />
+        )}
         <button
           type="button"
           id="ultron-mic-btn"
           onClick={onToggleMic}
-          aria-label={isListening ? 'Stop listening' : isBusy ? 'Interrupt ULTRON' : 'Start listening'}
+          aria-label={
+            isFollowUp
+              ? 'Stop follow-up listening'
+              : isListening
+                ? 'Stop listening'
+                : isBusy
+                  ? 'Interrupt ULTRON'
+                  : 'Start listening'
+          }
           className={`group relative flex h-14 w-14 sm:h-[60px] sm:w-[60px] cursor-pointer items-center justify-center rounded-full border backdrop-blur-md transition-all duration-250 focus:outline-none focus-visible:ring-2 focus-visible:ring-crimson/70 ${
             isListening
               ? 'border-crimson-bright bg-crimson/28 text-white shadow-[0_0_32px_rgba(255,26,53,0.58),inset_0_0_14px_rgba(255,110,126,0.35)] scale-105'
@@ -117,6 +138,10 @@ export const MicControls: React.FC<MicControlsProps> = ({
         ) : liveTranscript ? (
           <p className="mx-auto max-w-sm truncate font-sans text-xs sm:text-sm text-white/80">
             “{liveTranscript}”
+          </p>
+        ) : isFollowUp ? (
+          <p className="font-mono text-[10px] tracking-[0.18em] text-rose-200/80 uppercase select-none">
+            Listening for follow-up (7s) · Say “Stop” or “So jao”
           </p>
         ) : (
           <p className="font-mono text-[10px] tracking-[0.2em] text-white/32 uppercase select-none">

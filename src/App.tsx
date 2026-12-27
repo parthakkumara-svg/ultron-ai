@@ -102,6 +102,7 @@ export function App() {
         <div className="mt-2 flex w-full justify-center sm:mt-4">
           <MicControls
             state={engine.assistantState}
+            followUpActive={engine.followUpActive}
             liveTranscript={engine.liveTranscript}
             retryStatus={engine.retryStatus}
             inlineError={engine.inlineError}

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   DEFAULT_SYSTEM_PROMPT,
+  FOLLOW_UP_ECHO_GUARD_MS,
+  FOLLOW_UP_WINDOW_MS,
   GEMINI_MODELS,
   LANGUAGE_LABELS,
   MAX_STORED_MESSAGES,
@@ -196,10 +198,12 @@ export function useUltronEngine() {
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const [timers, setTimers] = useState<ActiveTimer[]>([])
   const [wakeStatus, setWakeStatus] = useState<WakeStatus>('off')
+  const [followUpActive, setFollowUpActive] = useState(false)
   const [speechSupported] = useState<boolean>(() => isSpeechRecognitionSupported())
 
   const isMountedRef = useRef(true)
   const stateRef = useRef<AssistantState>('IDLE')
+  const followUpActiveRef = useRef(false)
   const settingsRef = useRef<UltronSettings>(settings)
   const messagesRef = useRef<ChatMessage[]>(messages)
   const notesRef = useRef<UltronNote[]>(notes)
@@ -213,11 +217,14 @@ export function useUltronEngine() {
   const wakeRestartTimerRef = useRef<number | null>(null)
   const wakeHandoffTimerRef = useRef<number | null>(null)
   const wakePausedForTimerSpeechRef = useRef(false)
+  const followUpTimerRef = useRef<number | null>(null)
+  const followUpEchoTimerRef = useRef<number | null>(null)
   const requestAbortRef = useRef<AbortController | null>(null)
   const turnIdRef = useRef(0)
   const pendingTranscriptRef = useRef('')
   const silenceSubmitTimerRef = useRef<number | null>(null)
   const launchWakeRef = useRef<() => void>(() => {})
+  const startFollowUpRef = useRef<(deadlineMs?: number) => void>(() => {})
 
   useEffect(() => {
     isMountedRef.current = true
@@ -473,6 +480,8 @@ export function useUltronEngine() {
         !settingsRef.current.wakeWordEnabled ||
         !speechSupported ||
         stateRef.current !== 'IDLE' ||
+        followUpActiveRef.current ||
+        followUpEchoTimerRef.current !== null ||
         wakePausedForTimerSpeechRef.current
       ) {
         return
@@ -485,8 +494,24 @@ export function useUltronEngine() {
     [clearWakeRestartTimer, speechSupported],
   )
 
+  const clearFollowUpTimers = useCallback(() => {
+    if (followUpTimerRef.current !== null) {
+      window.clearTimeout(followUpTimerRef.current)
+      followUpTimerRef.current = null
+    }
+    if (followUpEchoTimerRef.current !== null) {
+      window.clearTimeout(followUpEchoTimerRef.current)
+      followUpEchoTimerRef.current = null
+    }
+  }, [])
+
   const stopCommandListener = useCallback(() => {
     commandSessionIdRef.current += 1
+    clearFollowUpTimers()
+    if (followUpActiveRef.current) {
+      followUpActiveRef.current = false
+      setFollowUpActive(false)
+    }
     if (silenceSubmitTimerRef.current !== null) {
       window.clearTimeout(silenceSubmitTimerRef.current)
       silenceSubmitTimerRef.current = null
@@ -508,7 +533,7 @@ export function useUltronEngine() {
         }
       }
     }
-  }, [])
+  }, [clearFollowUpTimers])
 
   const stopBargeInListener = useCallback(() => {
     bargeInSessionIdRef.current += 1
@@ -1151,9 +1176,59 @@ export function useUltronEngine() {
 
       const myTurnId = turnIdRef.current + 1
       turnIdRef.current = myTurnId
+      clearFollowUpTimers()
+      if (followUpActiveRef.current) {
+        followUpActiveRef.current = false
+        setFollowUpActive(false)
+      }
+
+      let completedSpokenTurn = false
+      const abortController = new AbortController()
+
+      const finishTurnToFollowUpOrIdle = () => {
+        if (myTurnId !== turnIdRef.current) return
+        if (requestAbortRef.current === abortController) {
+          requestAbortRef.current = null
+        }
+        setRetryStatus(null)
+        setLiveTranscript('')
+        stopBargeInListener()
+
+        const canFollowUp =
+          completedSpokenTurn &&
+          !skipTts &&
+          !abortController.signal.aborted &&
+          !isDesktopOrbEnv() &&
+          speechSupported &&
+          isMountedRef.current
+
+        if (canFollowUp) {
+          clearFollowUpTimers()
+          stateRef.current = 'IDLE'
+          setAssistantState('IDLE')
+          // Brief echo guard so the mic never opens during TTS speaker tail
+          followUpEchoTimerRef.current = window.setTimeout(() => {
+            followUpEchoTimerRef.current = null
+            if (
+              myTurnId !== turnIdRef.current ||
+              !isMountedRef.current ||
+              stateRef.current !== 'IDLE' ||
+              commandRecRef.current
+            ) {
+              return
+            }
+            startFollowUpRef.current()
+          }, FOLLOW_UP_ECHO_GUARD_MS)
+          return
+        }
+
+        stateRef.current = 'IDLE'
+        setAssistantState('IDLE')
+        // Guarantee clean 300ms wake-word restart after TTS or error ends
+        scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
+      }
 
       requestAbortRef.current?.abort()
-      const abortController = new AbortController()
       requestAbortRef.current = abortController
 
       stopWakeListener()
@@ -1217,18 +1292,10 @@ export function useUltronEngine() {
                 })
               },
             })
+            completedSpokenTurn = true
           }
         } finally {
-          if (myTurnId === turnIdRef.current) {
-            if (requestAbortRef.current === abortController) {
-              requestAbortRef.current = null
-            }
-            setRetryStatus(null)
-            stateRef.current = 'IDLE'
-            setAssistantState('IDLE')
-            setLiveTranscript('')
-            scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
-          }
+          finishTurnToFollowUpOrIdle()
         }
         return
       }
@@ -1292,6 +1359,7 @@ export function useUltronEngine() {
                 })
               },
             })
+            completedSpokenTurn = true
           }
           return
         }
@@ -1420,6 +1488,7 @@ export function useUltronEngine() {
               })
             },
           })
+          completedSpokenTurn = true
         }
       } catch (err) {
         if (myTurnId !== turnIdRef.current) {
@@ -1458,173 +1527,284 @@ export function useUltronEngine() {
           error: friendlyMessage,
         })
       } finally {
-        if (myTurnId === turnIdRef.current) {
-          if (requestAbortRef.current === abortController) {
-            requestAbortRef.current = null
-          }
-          setRetryStatus(null)
-          stateRef.current = 'IDLE'
-          setAssistantState('IDLE')
-          setLiveTranscript('')
-          // Guarantee clean 300ms wake-word restart after TTS or error ends
-          scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
-        }
+        finishTurnToFollowUpOrIdle()
       }
     },
     [
       appendMessages,
+      clearFollowUpTimers,
       executeAction,
       pushToast,
       runGoogleAction,
       runNoteAction,
       scheduleWakeRestart,
+      speechSupported,
       stopBargeInListener,
       stopWakeListener,
     ],
   )
 
-  const startCommandListener = useCallback(() => {
-    const Ctor = getSpeechRecognitionCtor()
-    if (!Ctor) {
-      const msg = isDesktopOrbEnv()
-        ? 'Use the ULTRON desktop orb mic (click the orb or say "Jaago"). Browser speech recognition is disabled inside QtWebEngine.'
-        : 'Speech recognition is not supported in this browser. Use Chrome/Edge or type inside the Conversation drawer.'
-      setInlineError(msg)
-      pushToast({
-        kind: isDesktopOrbEnv() ? 'info' : 'warning',
-        title: isDesktopOrbEnv() ? 'Use Desktop Orb Mic' : 'Voice Input Unavailable',
-        message: msg,
-      })
-      stateRef.current = 'IDLE'
-      setAssistantState('IDLE')
-      return
-    }
-
-    ttsEngine.unlockAudio()
-    ttsEngine.stop()
-    stopWakeListener()
-    stopCommandListener()
-
-    const sessionId = commandSessionIdRef.current + 1
-    commandSessionIdRef.current = sessionId
-
-    setInlineError(null)
-    setRetryStatus(null)
-    setLiveTranscript('')
-    pendingTranscriptRef.current = ''
-
-    const rec = new Ctor()
-    rec.lang = LANGUAGE_LABELS[settingsRef.current.languageMode].speechLang
-    rec.interimResults = true
-    rec.continuous = false
-    rec.maxAlternatives = 1
-    commandRecRef.current = rec
-
-    const commitPending = () => {
-      if (sessionId !== commandSessionIdRef.current) return
-      if (silenceSubmitTimerRef.current !== null) {
-        window.clearTimeout(silenceSubmitTimerRef.current)
-        silenceSubmitTimerRef.current = null
+  const startCommandListener = useCallback(
+    (options?: { followUp?: boolean; deadlineMs?: number }) => {
+      const isFollowUp = Boolean(options?.followUp)
+      const Ctor = getSpeechRecognitionCtor()
+      if (!Ctor) {
+        if (isFollowUp) {
+          return
+        }
+        const msg = isDesktopOrbEnv()
+          ? 'Use the ULTRON desktop orb mic (click the orb or say "Jaago"). Browser speech recognition is disabled inside QtWebEngine.'
+          : 'Speech recognition is not supported in this browser. Use Chrome/Edge or type inside the Conversation drawer.'
+        setInlineError(msg)
+        pushToast({
+          kind: isDesktopOrbEnv() ? 'info' : 'warning',
+          title: isDesktopOrbEnv() ? 'Use Desktop Orb Mic' : 'Voice Input Unavailable',
+          message: msg,
+        })
+        stateRef.current = 'IDLE'
+        setAssistantState('IDLE')
+        return
       }
-      const captured = pendingTranscriptRef.current.trim()
-      pendingTranscriptRef.current = ''
+
+      const deadlineMs = isFollowUp
+        ? (options?.deadlineMs ?? Date.now() + FOLLOW_UP_WINDOW_MS)
+        : 0
+      const remainingMs = isFollowUp ? deadlineMs - Date.now() : 0
+      if (isFollowUp && remainingMs <= 200) {
+        clearFollowUpTimers()
+        followUpActiveRef.current = false
+        setFollowUpActive(false)
+        stateRef.current = 'IDLE'
+        setAssistantState('IDLE')
+        setLiveTranscript('')
+        scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
+        return
+      }
+
+      ttsEngine.unlockAudio()
+      ttsEngine.stop()
+      stopWakeListener()
       stopCommandListener()
-      if (captured) {
-        void processUserPrompt(captured)
-      } else {
+
+      const sessionId = commandSessionIdRef.current + 1
+      commandSessionIdRef.current = sessionId
+      followUpActiveRef.current = isFollowUp
+      setFollowUpActive(isFollowUp)
+
+      setInlineError(null)
+      setRetryStatus(null)
+      setLiveTranscript('')
+      pendingTranscriptRef.current = ''
+
+      const rec = new Ctor()
+      rec.lang = LANGUAGE_LABELS[settingsRef.current.languageMode].speechLang
+      rec.interimResults = true
+      rec.continuous = false
+      rec.maxAlternatives = 1
+      commandRecRef.current = rec
+
+      const exitToIdleAndWake = () => {
+        if (sessionId !== commandSessionIdRef.current) return
+        stopCommandListener()
+        pendingTranscriptRef.current = ''
         stateRef.current = 'IDLE'
         setAssistantState('IDLE')
         setLiveTranscript('')
         scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
       }
-    }
 
-    rec.onstart = () => {
-      if (sessionId !== commandSessionIdRef.current) return
-      stateRef.current = 'LISTENING'
-      setAssistantState('LISTENING')
-    }
+      if (isFollowUp) {
+        followUpTimerRef.current = window.setTimeout(() => {
+          followUpTimerRef.current = null
+          if (sessionId !== commandSessionIdRef.current) return
+          if (!pendingTranscriptRef.current.trim()) {
+            exitToIdleAndWake()
+          }
+        }, remainingMs)
+      }
 
-    rec.onresult = (event) => {
-      if (sessionId !== commandSessionIdRef.current) return
-      let interim = ''
-      let finalText = ''
-      for (let i = 0; i < event.results.length; i += 1) {
-        const res = event.results[i]
-        const phrase = res[0]?.transcript ?? ''
-        if (res.isFinal) {
-          finalText += `${phrase} `
-        } else {
-          interim += phrase
+      const retryFollowUpIfTimeLeft = () => {
+        if (!isFollowUp || sessionId !== commandSessionIdRef.current) return false
+        const left = deadlineMs - Date.now()
+        if (left <= 300 || !isMountedRef.current) return false
+        clearFollowUpTimers()
+        followUpEchoTimerRef.current = window.setTimeout(() => {
+          followUpEchoTimerRef.current = null
+          if (
+            sessionId !== commandSessionIdRef.current ||
+            !isMountedRef.current ||
+            !followUpActiveRef.current ||
+            commandRecRef.current
+          ) {
+            return
+          }
+          startFollowUpRef.current(deadlineMs)
+        }, 120)
+        return true
+      }
+
+      const commitPending = () => {
+        if (sessionId !== commandSessionIdRef.current) return
+        if (silenceSubmitTimerRef.current !== null) {
+          window.clearTimeout(silenceSubmitTimerRef.current)
+          silenceSubmitTimerRef.current = null
+        }
+        const captured = pendingTranscriptRef.current.trim()
+        pendingTranscriptRef.current = ''
+        stopCommandListener()
+        if (!captured) {
+          if (isFollowUp && Date.now() < deadlineMs - 300) {
+            startFollowUpRef.current(deadlineMs)
+            return
+          }
+          stateRef.current = 'IDLE'
+          setAssistantState('IDLE')
+          setLiveTranscript('')
+          scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
+          return
+        }
+        if (isFollowUp && matchStopInterrupt(captured)) {
+          stateRef.current = 'IDLE'
+          setAssistantState('IDLE')
+          setLiveTranscript('')
+          scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
+          return
+        }
+        void processUserPrompt(captured)
+      }
+
+      rec.onstart = () => {
+        if (sessionId !== commandSessionIdRef.current) return
+        stateRef.current = 'LISTENING'
+        setAssistantState('LISTENING')
+      }
+
+      rec.onresult = (event) => {
+        if (sessionId !== commandSessionIdRef.current) return
+        let interim = ''
+        let finalText = ''
+        for (let i = 0; i < event.results.length; i += 1) {
+          const res = event.results[i]
+          const phrase = res[0]?.transcript ?? ''
+          if (res.isFinal) {
+            finalText += `${phrase} `
+          } else {
+            interim += phrase
+          }
+        }
+        const combined = `${finalText}${interim}`.trim()
+        pendingTranscriptRef.current = combined
+        setLiveTranscript(combined)
+
+        // Once the user starts speaking inside the 7s follow-up window, don't cut them off
+        if (combined && followUpTimerRef.current !== null) {
+          window.clearTimeout(followUpTimerRef.current)
+          followUpTimerRef.current = null
+        }
+
+        if (silenceSubmitTimerRef.current !== null) {
+          window.clearTimeout(silenceSubmitTimerRef.current)
+        }
+        if (finalText.trim()) {
+          silenceSubmitTimerRef.current = window.setTimeout(commitPending, 380)
+        } else if (interim.trim()) {
+          silenceSubmitTimerRef.current = window.setTimeout(commitPending, 1800)
         }
       }
-      const combined = `${finalText}${interim}`.trim()
-      pendingTranscriptRef.current = combined
-      setLiveTranscript(combined)
 
-      if (silenceSubmitTimerRef.current !== null) {
-        window.clearTimeout(silenceSubmitTimerRef.current)
-      }
-      if (finalText.trim()) {
-        silenceSubmitTimerRef.current = window.setTimeout(commitPending, 380)
-      } else if (interim.trim()) {
-        silenceSubmitTimerRef.current = window.setTimeout(commitPending, 1800)
-      }
-    }
+      rec.onerror = (event) => {
+        if (sessionId !== commandSessionIdRef.current) return
+        if (commandRecRef.current === rec) {
+          commandRecRef.current = null
+        }
+        if (silenceSubmitTimerRef.current !== null) {
+          window.clearTimeout(silenceSubmitTimerRef.current)
+          silenceSubmitTimerRef.current = null
+        }
 
-    rec.onerror = (event) => {
-      if (sessionId !== commandSessionIdRef.current) return
-      const msg = mapSpeechError(event.error)
-      if (msg) {
-        setInlineError(msg)
-        pushToast({ kind: 'error', title: 'Microphone Issue', message: msg, durationMs: 5500 })
-      }
-      pendingTranscriptRef.current = ''
-      if (commandRecRef.current === rec) {
-        commandRecRef.current = null
-      }
-      if (silenceSubmitTimerRef.current !== null) {
-        window.clearTimeout(silenceSubmitTimerRef.current)
-        silenceSubmitTimerRef.current = null
-      }
-      stateRef.current = 'IDLE'
-      setAssistantState('IDLE')
-      setLiveTranscript('')
-      if (event.error !== 'not-allowed' && event.error !== 'service-not-allowed') {
-        scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
-      }
-    }
+        // Chrome often emits no-speech after ~4-5s; keep listening until the full 7s window ends
+        if (
+          isFollowUp &&
+          (event.error === 'no-speech' || event.error === 'aborted') &&
+          !pendingTranscriptRef.current.trim() &&
+          retryFollowUpIfTimeLeft()
+        ) {
+          return
+        }
 
-    rec.onend = () => {
-      if (sessionId !== commandSessionIdRef.current) return
-      if (commandRecRef.current === rec) {
-        commandRecRef.current = null
-      }
-      const captured = pendingTranscriptRef.current.trim()
-      if (captured && stateRef.current === 'LISTENING') {
-        commitPending()
-      } else if (stateRef.current === 'LISTENING') {
+        const msg = mapSpeechError(event.error)
+        if (msg) {
+          setInlineError(msg)
+          pushToast({ kind: 'error', title: 'Microphone Issue', message: msg, durationMs: 5500 })
+        }
+        pendingTranscriptRef.current = ''
+        clearFollowUpTimers()
+        followUpActiveRef.current = false
+        setFollowUpActive(false)
         stateRef.current = 'IDLE'
         setAssistantState('IDLE')
         setLiveTranscript('')
+        if (event.error !== 'not-allowed' && event.error !== 'service-not-allowed') {
+          scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
+        }
+      }
+
+      rec.onend = () => {
+        if (sessionId !== commandSessionIdRef.current) return
+        if (commandRecRef.current === rec) {
+          commandRecRef.current = null
+        }
+        const captured = pendingTranscriptRef.current.trim()
+        if (captured && stateRef.current === 'LISTENING') {
+          commitPending()
+        } else if (stateRef.current === 'LISTENING') {
+          if (isFollowUp && retryFollowUpIfTimeLeft()) {
+            return
+          }
+          clearFollowUpTimers()
+          followUpActiveRef.current = false
+          setFollowUpActive(false)
+          stateRef.current = 'IDLE'
+          setAssistantState('IDLE')
+          setLiveTranscript('')
+          scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
+        }
+      }
+
+      try {
+        stateRef.current = 'LISTENING'
+        setAssistantState('LISTENING')
+        rec.start()
+      } catch {
+        if (commandRecRef.current === rec) {
+          commandRecRef.current = null
+        }
+        clearFollowUpTimers()
+        followUpActiveRef.current = false
+        setFollowUpActive(false)
+        stateRef.current = 'IDLE'
+        setAssistantState('IDLE')
+        if (!isFollowUp) {
+          setInlineError('Could not activate microphone. Click the mic button again to retry.')
+        }
         scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
       }
-    }
+    },
+    [
+      clearFollowUpTimers,
+      processUserPrompt,
+      pushToast,
+      scheduleWakeRestart,
+      stopCommandListener,
+      stopWakeListener,
+    ],
+  )
 
-    try {
-      stateRef.current = 'LISTENING'
-      setAssistantState('LISTENING')
-      rec.start()
-    } catch {
-      if (commandRecRef.current === rec) {
-        commandRecRef.current = null
-      }
-      stateRef.current = 'IDLE'
-      setAssistantState('IDLE')
-      setInlineError('Could not activate microphone. Click the mic button again to retry.')
-      scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
+  useEffect(() => {
+    startFollowUpRef.current = (deadlineMs?: number) => {
+      startCommandListener({ followUp: true, deadlineMs })
     }
-  }, [processUserPrompt, pushToast, scheduleWakeRestart, stopCommandListener, stopWakeListener])
+  }, [startCommandListener])
 
   const stopAll = useCallback(() => {
     turnIdRef.current += 1
@@ -2614,6 +2794,7 @@ export function useUltronEngine() {
     toasts,
     timers,
     wakeStatus,
+    followUpActive,
     speechSupported,
     toggleListening,
     stopAll,

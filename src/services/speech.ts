@@ -128,14 +128,15 @@ export function matchWakeWord(transcript: string): WakeMatchResult {
 }
 
 const STOP_INTERRUPT_PATTERN =
-  /^(?:(?:hey|hay|ok|okay)\s+)?(?:jaago|jago|jagu|jaagu|जागो|ultron|altron|oltron)?[,.!\s]*(?:stop|chup|quiet|ruko|bas|shut\s*up|be\s*quiet|stop\s+speaking|chup\s+ho\s*jao|chup\s+karo|bas\s+karo|shant)[.!?।]*$/iu
+  /^(?:(?:hey|hay|ok|okay)\s+)?(?:jaago|jago|jagu|jaagu|jaag|jag|जागो|जाग|ultron|altron|oltron)?[,.!\s]*(?:stop|chup|quiet|ruko|ruk\s+jao|ruk\s+ja|bas|bass|so\s+jao|so\s+ja|bye|bye\s+bye|good\s*bye|good\s*night|alvida|go\s+to\s+sleep|sleep|shut\s*up|be\s*quiet|stop\s+speaking|stop\s+listening|chup\s+ho\s*jao|chup\s+karo|bas\s+karo|bass\s+karo|band\s+karo|shant|that'?s\s+all|never\s*mind|nothing|no\s+thanks|रुक\s+जाओ|रुक\s+जा|रुको|बस|सो\s+जाओ|सो\s+जा|बाय|अलविदा|चुप|शांत)[.!?।]*$/iu
 
 /**
- * Matches short standalone interrupt commands ("Stop", "Chup", "Quiet", etc.)
- * so TTS can be silenced immediately without triggering a Gemini call.
+ * Matches short standalone interrupt/exit commands ("Stop", "Ruk jao", "Bass",
+ * "So jao", "Bye", "Chup", "Quiet", etc.) so TTS or follow-up listening exits
+ * immediately without triggering a Gemini call.
  */
 export function matchStopInterrupt(transcript: string): boolean {
   const clean = transcript.trim()
-  if (!clean || clean.length > 40) return false
+  if (!clean || clean.length > 48) return false
   return STOP_INTERRUPT_PATTERN.test(clean)
 }

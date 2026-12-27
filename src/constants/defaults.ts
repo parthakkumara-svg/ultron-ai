@@ -26,6 +26,8 @@ export const GEMINI_MODELS = [
 export const MAX_CONTEXT_MESSAGES = 12
 export const MAX_STORED_MESSAGES = 80
 export const TTS_LEAD_IN_MS = 150
+export const FOLLOW_UP_WINDOW_MS = 7000
+export const FOLLOW_UP_ECHO_GUARD_MS = 220
 export const REQUEST_TIMEOUT_MS = 12000
 export const TTS_TIMEOUT_MS = 18000
 

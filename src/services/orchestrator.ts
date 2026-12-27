@@ -42,10 +42,10 @@ export const AGENT_ROLE_META: Record<AgentRole, AgentRoleMeta> = {
 }
 
 const OPERATOR_PATTERN =
-  /\b(?:open|kholo|khol\s*do|launch|visit|go\s+to|goto|chalao|timer|pomodoro|countdown|alarm|gmail|email|emails|mail|inbox|unread|calendar|events?|schedule|meeting|note\s+likho|notes?|todo|reminder|bookmark|browser|chrome|edge|firefox|brave|youtube\s+pe|google\s+pe|amazon\s+pe|flipkart\s+pe|search\s+karo|dhundho|stats|subscribers?)\b|खोलो|खोल|चलाओ|ईमेल|मेल|कैलेंडर|टाइमर|नोट/iu
+  /(?:^\s*(?:(?:hey\s+ultron|ultron|please|pls|bhai|zara)\s+)?launch\b)|\b(?:open|kholo|khol\s*do|launch\s+karo|visit|go\s+to|goto|chalao|timer|pomodoro|countdown|alarm|gmail|email|emails|mail|inbox|unread|calendar|events?|schedule|meeting|note\s+likho|notes?|todo|reminder|bookmark|browser|chrome|edge|firefox|brave|youtube\s+pe|google\s+pe|amazon\s+pe|flipkart\s+pe|search\s+karo|dhundho|stats|subscribers?)\b|खोलो|खोल|चलाओ|ईमेल|मेल|कैलेंडर|टाइमर|नोट/iu
 
 const RESEARCHER_PATTERN =
-  /\b(?:debug|error|exception|traceback|stack\s*trace|bug|fix\s+(?:this|the|my)?\s*code|compile|syntax|algorithm|complexity|big\s*o|architecture|explain|how\s+(?:does|do|to|can)|why\s+(?:does|is|did|are)|difference\s+between|compare|vs\b|react|typescript|javascript|python|rust|golang|java|c\+\+|sql|database|supabase|api|rest|graphql|docker|git|vercel|llm|transformer|neural|quantum|physics|math|kaise\s+(?:kaam|hota|kare|banta)|kya\s+hota\s+hai|samjhao|code\s+(?:batao|likho|explain))\b|समझाओ|कैसे\s+काम|कोड|बग|एरर/iu
+  /\b(?:debug|error|exception|traceback|stack\s*trace|bug|fix\s+(?:this|the|my)?\s*code|compile|syntax|algorithm|complexity|big\s*o|architecture|explain|how\s+(?:does|do|to|can)|why\s+(?:does|is|did|are)|difference\s+between|compare|vs\b|react|typescript|javascript|python|rust|golang|java|c\+\+|sql|database|supabase|api|rest|graphql|docker|git|vercel|llm|transformer|neural|quantum|physics|math|kaise\s+(?:kaam|hota|kare|banta)|kya\s+hota\s+hai|samjhao|code\s+(?:batao|likho|explain)|latest|news|headlines?|trending|price|rate|cost|kitna|kitne|current|currently|score|live\s+(?:score|news|update|match)|winner|who\s+won|who\s+is|what\s+happened|when\s+is|when\s+did|where\s+is|capital\s+of|released?|release\s+date|launch(?:ed|\s+date)?|stock|nifty|sensex|bitcoin|btc|eth|crypto|gold\s+price|silver\s+price|weather|mausam|temperature|forecast|kya\s+chal\s+raha|search\s+(?:for|about)|look\s*up|lookup|web\s+search|find\s+out|aaj\s+(?:ki|ke|ka)\s+(?:news|khabar|weather|mausam|score|price|rate|gold|match|update))\b|समझाओ|कैसे\s+काम|कोड|बग|एरर|ताज़ा|ताजा|खबर|न्यूज़|न्यूज|कीमत|भाव|ट्रेंडिंग|क्या\s+चल\s+रहा|स्कोर|मौसम/iu
 
 /**
  * Lightweight Phase 1 Orchestrator classifier.
@@ -164,14 +164,22 @@ function getGeminiFallbackReason(err: unknown): { reason: string; status?: numbe
   return { reason: 'Gemini unavailable' }
 }
 
-function buildCombinedSystemPrompt(settings: UltronSettings, role: AgentRole): string {
+function buildCombinedSystemPrompt(
+  settings: UltronSettings,
+  role: AgentRole,
+  extraContext?: string,
+): string {
   const meta = AGENT_ROLE_META[role]
-  return [
+  const sections = [
     settings.systemPrompt.trim(),
     LANGUAGE_DIRECTIVES[settings.languageMode],
     TONE_DIRECTIVES[settings.tonePreset],
     meta.directive,
-  ].join('\n\n')
+  ]
+  if (extraContext?.trim()) {
+    sections.push(extraContext.trim())
+  }
+  return sections.join('\n\n')
 }
 
 /**
@@ -188,11 +196,14 @@ export async function generateOrchestratedReply(
   role: AgentRole,
   signal?: AbortSignal,
   onRetry?: GeminiRetryHandler,
+  extraContext?: string,
 ): Promise<OrchestratedReplyResult> {
   const groqKey = resolveGroqApiKey(settings)
   const hasGeminiKey = settings.geminiApiKey.trim().length > 0
-  const roleDirective = AGENT_ROLE_META[role].directive
-  const fullSystemForGroq = buildCombinedSystemPrompt(settings, role)
+  const roleDirective = extraContext?.trim()
+    ? `${AGENT_ROLE_META[role].directive}\n\n${extraContext.trim()}`
+    : AGENT_ROLE_META[role].directive
+  const fullSystemForGroq = buildCombinedSystemPrompt(settings, role, extraContext)
   let groqAttempted = false
 
   // Fast lane: use Groq first for lightweight GENERAL turns (or when only Groq key is set)

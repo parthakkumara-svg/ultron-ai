@@ -4,6 +4,7 @@ import {
   CheckSquare,
   Copy,
   ExternalLink,
+  Globe,
   Plus,
   Send,
   Square,
@@ -20,6 +21,7 @@ import {
   parseCreatorDraftFromText,
 } from '../services/creatorStudio'
 import { compareMessagesChronologically } from '../services/storage'
+import { getSourceDomainLabel, stripUrlsForSpeech } from '../services/webSearch'
 import type { AssistantState, ChatMessage, CreatorDraft, LanguageMode, UltronNote } from '../types/ultron'
 
 export type SideDrawerTab = 'memory' | 'notes'
@@ -267,7 +269,9 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
                     : false
                   const replayText = creatorDraft
                     ? buildCreatorSpokenSummary(creatorDraft, isDraftSaved, languageMode)
-                    : msg.text
+                    : msg.agentRole === 'RESEARCHER' && msg.resultData?.kind === 'web_sources'
+                      ? stripUrlsForSpeech(msg.text)
+                      : msg.text
 
                   return (
                     <div
@@ -498,6 +502,34 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
                                   </span>
                                 </button>
                               ))}
+                            </div>
+                          )}
+
+                        {msg.resultData?.kind === 'web_sources' &&
+                          msg.resultData.sources &&
+                          msg.resultData.sources.length > 0 && (
+                            <div className="mt-2.5 border-t border-emerald-400/18 pt-2">
+                              <div className="mb-1.5 flex items-center gap-1 font-mono text-[8px] font-semibold tracking-[0.14em] text-emerald-300/85 uppercase">
+                                <Globe className="h-2.5 w-2.5" />
+                                <span>Sources</span>
+                              </div>
+                              <div className="flex flex-wrap gap-1.5">
+                                {msg.resultData.sources.map((src, idx) => (
+                                  <a
+                                    key={`${src.url}-${idx}`}
+                                    href={src.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    title={src.snippet || src.title}
+                                    className="inline-flex max-w-full items-center gap-1 rounded-md border border-emerald-400/28 bg-emerald-500/[0.08] px-2 py-0.5 text-[10px] text-emerald-100/90 transition-colors hover:border-emerald-300/60 hover:bg-emerald-500/20 hover:text-white"
+                                  >
+                                    <span className="max-w-[170px] truncate">
+                                      {getSourceDomainLabel(src.url)}
+                                    </span>
+                                    <ExternalLink className="h-2.5 w-2.5 shrink-0 text-emerald-300/80" />
+                                  </a>
+                                ))}
+                              </div>
                             </div>
                           )}
                       </div>

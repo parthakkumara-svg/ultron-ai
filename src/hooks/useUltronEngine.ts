@@ -78,10 +78,17 @@ import {
   type VoiceLockLastMatch,
   type VoiceLockStatus,
 } from '../services/voiceLock'
+import {
+  buildGroundedSearchContext,
+  fetchLiveWebSearch,
+  shouldTriggerLiveWebSearch,
+  stripUrlsForSpeech,
+} from '../services/webSearch'
 import { getYouTubeChannelStats, searchYouTubeVideos } from '../services/youtube'
 import type {
   ActionResultData,
   CreatorDraft,
+  WebSearchSource,
   ActiveTimer,
   AgentRole,
   AssistantState,
@@ -1516,6 +1523,25 @@ export function useUltronEngine() {
           return
         }
 
+        let webSources: WebSearchSource[] = []
+        let searchContext: string | undefined
+        if (shouldTriggerLiveWebSearch(prompt, routedRole)) {
+          setRetryStatus('Searching live web...')
+          const searchRes = await fetchLiveWebSearch(prompt, abortController.signal, 5)
+          if (myTurnId !== turnIdRef.current) {
+            notifyComplete({ status: 'done', reply: '' })
+            return
+          }
+          setRetryStatus(null)
+          if (searchRes.ok && searchRes.results.length > 0) {
+            webSources = searchRes.results
+            searchContext = buildGroundedSearchContext(searchRes.query || prompt, webSources)
+            console.info(
+              `[ULTRON WebSearch] Grounded with ${webSources.length} source(s) via ${searchRes.source}`,
+            )
+          }
+        }
+
         const result = await generateOrchestratedReply(
           prompt,
           priorHistory,
@@ -1531,6 +1557,7 @@ export function useUltronEngine() {
             const secs = (delayMs / 1000).toFixed(delayMs % 1000 === 0 ? 0 : 1)
             setRetryStatus(`${reason} · Retry ${attempt}/${maxRetries} in ${secs}s`)
           },
+          searchContext,
         )
 
         if (myTurnId !== turnIdRef.current) {
@@ -1566,24 +1593,28 @@ export function useUltronEngine() {
           })
         }
 
+        // Prevent spurious open_url actions from overriding a grounded RESEARCHER web summary
+        const effectiveAction =
+          webSources.length > 0 && parsed.action?.type === 'open_url' ? null : parsed.action
+
         let finalDisplayText = parsed.displayText
         let finalSpeechText = parsed.speechText
         let resultData: ActionResultData | undefined
         let finalModelUsed = result.modelUsed
         let finalAgentRole: AgentRole = result.agentRole
 
-        if (parsed.action) {
+        if (effectiveAction) {
           if (
-            parsed.action.type === 'calendar_list' ||
-            parsed.action.type === 'calendar_create' ||
-            parsed.action.type === 'youtube_channel_stats' ||
-            parsed.action.type === 'youtube_search' ||
-            parsed.action.type === 'gmail_list'
+            effectiveAction.type === 'calendar_list' ||
+            effectiveAction.type === 'calendar_create' ||
+            effectiveAction.type === 'youtube_channel_stats' ||
+            effectiveAction.type === 'youtube_search' ||
+            effectiveAction.type === 'gmail_list'
           ) {
             finalAgentRole = 'OPERATOR'
             setActiveAgent('OPERATOR')
             const googleResult = await runGoogleAction(
-              parsed.action,
+              effectiveAction,
               prompt,
               abortController.signal,
             )
@@ -1598,22 +1629,22 @@ export function useUltronEngine() {
               finalModelUsed = googleResult.modelUsed
             }
           } else if (
-            parsed.action.type === 'note_add' ||
-            parsed.action.type === 'note_list' ||
-            parsed.action.type === 'note_complete' ||
-            parsed.action.type === 'note_delete' ||
-            parsed.action.type === 'note_clear'
+            effectiveAction.type === 'note_add' ||
+            effectiveAction.type === 'note_list' ||
+            effectiveAction.type === 'note_complete' ||
+            effectiveAction.type === 'note_delete' ||
+            effectiveAction.type === 'note_clear'
           ) {
             finalAgentRole = 'OPERATOR'
             setActiveAgent('OPERATOR')
-            const noteResult = runNoteAction(parsed.action)
+            const noteResult = runNoteAction(effectiveAction)
             finalDisplayText = noteResult.spokenText
             finalSpeechText = noteResult.spokenText
             resultData = noteResult.resultData
           } else {
             finalAgentRole = 'OPERATOR'
             setActiveAgent('OPERATOR')
-            executeAction(parsed.action, { externalUrlOpen })
+            executeAction(effectiveAction, { externalUrlOpen })
           }
         } else if (finalAgentRole === 'CREATOR') {
           const creatorParsed = parseCreatorDraft(result.rawText)
@@ -1650,6 +1681,15 @@ export function useUltronEngine() {
               durationMs: 3600,
             })
           }
+        } else if (finalAgentRole === 'RESEARCHER' && webSources.length > 0) {
+          resultData = {
+            kind: 'web_sources',
+            sources: webSources,
+          }
+        }
+
+        if (finalAgentRole === 'RESEARCHER') {
+          finalSpeechText = stripUrlsForSpeech(finalSpeechText)
         }
 
         const modelMessage: ChatMessage = {
@@ -1657,7 +1697,7 @@ export function useUltronEngine() {
           role: 'model',
           text: finalDisplayText,
           timestamp: Math.max(Date.now(), userMessage.timestamp + 1),
-          action: parsed.action ?? undefined,
+          action: effectiveAction ?? undefined,
           resultData,
           modelUsed: finalModelUsed,
           agentRole: finalAgentRole,
@@ -1670,11 +1710,11 @@ export function useUltronEngine() {
           speechText: finalSpeechText,
           modelUsed: finalModelUsed,
           agentRole: finalAgentRole,
-          ...(parsed.action?.type === 'open_url'
+          ...(effectiveAction?.type === 'open_url'
             ? {
-                actionUrl: parsed.action.url,
-                actionLabel: parsed.action.label,
-                targetBrowser: parsed.action.browser,
+                actionUrl: effectiveAction.url,
+                actionLabel: effectiveAction.label,
+                targetBrowser: effectiveAction.browser,
               }
             : {}),
         })

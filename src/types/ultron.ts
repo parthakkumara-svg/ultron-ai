@@ -87,6 +87,12 @@ export interface CreatorDraft {
   spokenSummary?: string
 }
 
+export interface WebSearchSource {
+  title: string
+  url: string
+  snippet: string
+}
+
 export interface ActionResultData {
   kind:
     | 'calendar_events'
@@ -96,6 +102,7 @@ export interface ActionResultData {
     | 'gmail_messages'
     | 'notes'
     | 'creator_draft'
+    | 'web_sources'
   events?: GoogleCalendarEventItem[]
   createdEvent?: GoogleCalendarEventItem
   channel?: YouTubeChannelStats
@@ -103,6 +110,7 @@ export interface ActionResultData {
   emails?: GmailMessageItem[]
   notes?: UltronNote[]
   creatorDraft?: CreatorDraft
+  sources?: WebSearchSource[]
 }
 
 export type BrowserTarget = 'chrome' | 'edge' | 'firefox' | 'brave'

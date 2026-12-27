@@ -141,6 +141,8 @@ export interface UltronBridgeState {
   messageCount: number
   hasGeminiKey: boolean
   hasGoogleSession: boolean
+  lastTtsProvider?: 'elevenlabs' | 'browser' | 'none' | ''
+  lastTtsError?: string
 }
 
 declare global {
@@ -2578,6 +2580,8 @@ export function useUltronEngine() {
         messageCount: messagesRef.current.length,
         hasGeminiKey: settingsRef.current.geminiApiKey.trim().length > 0,
         hasGoogleSession: isSessionValid(googleSessionRef.current),
+        lastTtsProvider: ttsEngine.lastProvider,
+        lastTtsError: ttsEngine.lastError,
       }),
       stop: () => {
         stopAll()

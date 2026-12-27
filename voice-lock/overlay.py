@@ -21,6 +21,7 @@ import json
 import logging
 import math
 import os
+import queue
 import re
 import shutil
 import subprocess
@@ -459,10 +460,71 @@ class UltronSpeaker:
         self.voice_id = voice_id
         self._stop_event = threading.Event()
         self._lock = threading.Lock()
+        self._gen_lock = threading.Lock()
+        self._generation = 0
+        self._queue: queue.Queue[Optional[tuple[int, str]]] = queue.Queue()
+        self._worker_thread: Optional[threading.Thread] = None
+        self._shutdown_requested = False
         self._pygame_ready = False
         self._active_sapi_engine = None
 
+    def _ensure_worker(self) -> None:
+        with self._gen_lock:
+            if self._shutdown_requested:
+                return
+            if self._worker_thread is None or not self._worker_thread.is_alive():
+                self._worker_thread = threading.Thread(
+                    target=self._worker_loop,
+                    name="ultron-tts-queue",
+                    daemon=True,
+                )
+                self._worker_thread.start()
+
+    def _worker_loop(self) -> None:
+        while not self._shutdown_requested:
+            try:
+                item = self._queue.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if item is None:
+                self._queue.task_done()
+                break
+            item_gen, clean_text = item
+            try:
+                with self._gen_lock:
+                    if item_gen != self._generation:
+                        continue
+                    self._stop_event.clear()
+                self._speak_now(clean_text)
+            except Exception as exc:
+                logger.exception("TTS worker recovered from unexpected error: %s", exc)
+            finally:
+                self._queue.task_done()
+
+    def enqueue(self, text: str, interrupt: bool = False) -> None:
+        """Queue a spoken reply safely so rapid responses never overlap or get dropped."""
+        clean = sanitize_for_speech(text)
+        if not clean:
+            return
+        if interrupt:
+            self.stop()
+        with self._gen_lock:
+            if self._shutdown_requested:
+                return
+            gen = self._generation
+        self._queue.put((gen, clean))
+        self._ensure_worker()
+
     def stop(self) -> None:
+        with self._gen_lock:
+            self._generation += 1
+        # Drain pending queued replies without blocking
+        while True:
+            try:
+                self._queue.get_nowait()
+                self._queue.task_done()
+            except queue.Empty:
+                break
         self._stop_event.set()
         try:
             import pygame
@@ -478,9 +540,13 @@ class UltronSpeaker:
             except Exception:
                 pass
 
+    def shutdown(self) -> None:
+        with self._gen_lock:
+            self._shutdown_requested = True
+        self.stop()
+        self._queue.put(None)
+
     def _ensure_pygame(self) -> bool:
-        if self._pygame_ready:
-            return True
         try:
             import pygame
 
@@ -489,6 +555,7 @@ class UltronSpeaker:
             self._pygame_ready = True
             return True
         except Exception as exc:
+            self._pygame_ready = False
             logger.warning("pygame mixer init failed: %s", exc)
             return False
 
@@ -502,6 +569,12 @@ class UltronSpeaker:
             time.sleep(0.12)
             if self._stop_event.is_set():
                 return True
+
+            # Always force full volume so a prior interrupt or system glitch never leaves playback muted
+            try:
+                pygame.mixer.music.set_volume(1.0)
+            except Exception:
+                pass
 
             try:
                 pygame.mixer.music.load(io.BytesIO(audio_bytes), "mp3")
@@ -523,6 +596,7 @@ class UltronSpeaker:
                 pass
             return True
         except Exception as exc:
+            self._pygame_ready = False
             logger.warning("pygame MP3 playback failed: %s", exc)
             return False
         finally:
@@ -539,40 +613,60 @@ class UltronSpeaker:
         import requests
 
         endpoint = f"https://api.elevenlabs.io/v1/text-to-speech/{self.voice_id}"
-        try:
-            resp = requests.post(
-                endpoint,
-                headers={
-                    "xi-api-key": self.api_key,
-                    "Content-Type": "application/json",
-                    "Accept": "audio/mpeg",
-                },
-                json={
-                    "text": text,
-                    "model_id": "eleven_multilingual_v2",
-                    "voice_settings": {
-                        "stability": 0.48,
-                        "similarity_boost": 0.78,
-                        "style": 0.2,
-                        "use_speaker_boost": True,
+        for attempt in range(1, 3):
+            if self._stop_event.is_set():
+                return True
+            try:
+                resp = requests.post(
+                    endpoint,
+                    headers={
+                        "xi-api-key": self.api_key,
+                        "Content-Type": "application/json",
+                        "Accept": "audio/mpeg",
                     },
-                },
-                timeout=15,
-            )
-            if resp.status_code != 200:
-                logger.warning(
-                    "ElevenLabs HTTP %s (%s) — falling back to pyttsx3.",
-                    resp.status_code,
-                    resp.text[:140],
+                    json={
+                        "text": text,
+                        "model_id": "eleven_multilingual_v2",
+                        "voice_settings": {
+                            "stability": 0.48,
+                            "similarity_boost": 0.78,
+                            "style": 0.2,
+                            "use_speaker_boost": True,
+                        },
+                    },
+                    timeout=15,
                 )
+                if resp.status_code in (429, 502, 503, 504) and attempt < 2:
+                    logger.warning(
+                        "ElevenLabs HTTP %s (%s) — retrying once in 0.35s...",
+                        resp.status_code,
+                        resp.text[:140],
+                    )
+                    time.sleep(0.35)
+                    continue
+                if resp.status_code != 200:
+                    logger.warning(
+                        "ElevenLabs HTTP %s (%s) — falling back to pyttsx3.",
+                        resp.status_code,
+                        resp.text[:140],
+                    )
+                    return False
+                if not resp.content or len(resp.content) < 64:
+                    if attempt < 2:
+                        logger.warning("ElevenLabs returned empty audio — retrying once in 0.35s...")
+                        time.sleep(0.35)
+                        continue
+                    logger.warning("ElevenLabs returned empty audio — falling back to pyttsx3.")
+                    return False
+                return self._play_mp3_bytes(resp.content)
+            except Exception as exc:
+                if attempt < 2 and not self._stop_event.is_set():
+                    logger.warning("ElevenLabs error (%s) — retrying once in 0.35s...", exc)
+                    time.sleep(0.35)
+                    continue
+                logger.warning("ElevenLabs error (%s) — falling back to pyttsx3.", exc)
                 return False
-            if not resp.content or len(resp.content) < 64:
-                logger.warning("ElevenLabs returned empty audio — falling back to pyttsx3.")
-                return False
-            return self._play_mp3_bytes(resp.content)
-        except Exception as exc:
-            logger.warning("ElevenLabs error (%s) — falling back to pyttsx3.", exc)
-            return False
+        return False
 
     def _speak_pyttsx3(self, text: str) -> None:
         if self._stop_event.is_set():
@@ -605,6 +699,7 @@ class UltronSpeaker:
                 pass
 
             if not self._stop_event.is_set():
+                logger.info("Playing reply via local pyttsx3 fallback TTS.")
                 engine.say(text)
                 engine.runAndWait()
         except Exception as exc:
@@ -619,13 +714,21 @@ class UltronSpeaker:
                 except Exception:
                     pass
 
+    def _speak_now(self, clean: str) -> None:
+        with self._lock:
+            if self._stop_event.is_set():
+                return
+            if self._speak_elevenlabs(clean):
+                return
+            self._speak_pyttsx3(clean)
+
     def speak(self, text: str) -> None:
         clean = sanitize_for_speech(text)
         if not clean:
             return
-        with self._lock:
+        with self._gen_lock:
             self._stop_event.clear()
-            self._speak_elevenlabs(clean)
+        self._speak_now(clean)
 
 
 # ---------------------------------------------------------------------------
@@ -727,7 +830,7 @@ class MiniChatWindow(QWidget):
     visibility_changed = pyqtSignal(bool)
     bridge_ready_changed = pyqtSignal(bool)
     bridge_completed = pyqtSignal(str, dict)  # (request_id, result_dict)
-    bridge_speech_finished = pyqtSignal(str)  # (request_id)
+    bridge_speech_finished = pyqtSignal(str, str, str)  # (request_id, tts_provider, tts_error)
 
     def __init__(self, web_url: str, app_parent: Optional[QObject] = None) -> None:
         super().__init__(
@@ -1276,7 +1379,7 @@ class MiniChatWindow(QWidget):
 
         elapsed = time.monotonic() - self._speech_wait_started
         if elapsed > 45.0:
-            self._finish_speech(req_id)
+            self._finish_speech(req_id, "", "web speech wait timed out")
             return
 
         js = "window.__ultronBridge ? window.__ultronBridge.getState() : null"
@@ -1285,23 +1388,25 @@ class MiniChatWindow(QWidget):
             if self._speech_req_id != req_id:
                 return
             if not isinstance(state_obj, dict):
-                self._finish_speech(req_id)
+                self._finish_speech(req_id, "none", "web bridge state unavailable")
                 return
             st = state_obj.get("assistantState")
+            tts_provider = str(state_obj.get("lastTtsProvider") or "")
+            tts_error = str(state_obj.get("lastTtsError") or "")
             if st == "SPEAKING":
                 self._speech_seen_speaking = True
                 return
             # Allow a short grace window for React to enter SPEAKING before concluding playback ended
             if self._speech_seen_speaking or elapsed >= 1.2:
-                self._finish_speech(req_id)
+                self._finish_speech(req_id, tts_provider, tts_error)
 
         self._page.runJavaScript(js, _on_state)
 
-    def _finish_speech(self, req_id: str) -> None:
+    def _finish_speech(self, req_id: str, tts_provider: str = "", tts_error: str = "") -> None:
         self._speech_poll_timer.stop()
         if self._speech_req_id == req_id:
             self._speech_req_id = None
-            self.bridge_speech_finished.emit(req_id)
+            self.bridge_speech_finished.emit(req_id, tts_provider, tts_error)
 
     def cancel_active_request(self) -> None:
         self._poll_timer.stop()
@@ -1337,10 +1442,12 @@ class VoiceController(QObject):
         self._response_lock = threading.Lock()
         self._expected_req_id: Optional[str] = None
         self._expected_speech_req_id: Optional[str] = None
+        self._last_bridge_tts_provider = ""
+        self._last_bridge_tts_error = ""
         self._response_payload: Optional[dict] = None
         self._busy_lock = threading.Lock()
         self._current_state = STATE_IDLE
-        self._thread = threading.Thread(target=self._run_loop, daemon=True)
+        self._thread = threading.Thread(target=self._run_loop, name="ultron-wake-loop", daemon=True)
 
     @property
     def current_state(self) -> str:
@@ -1354,7 +1461,7 @@ class VoiceController(QObject):
         self._cancel_event.set()
         self._response_event.set()
         self._speech_done_event.set()
-        self._speaker.stop()
+        self._speaker.shutdown()
 
     def on_bridge_completed(self, req_id: str, payload: dict) -> None:
         with self._response_lock:
@@ -1362,9 +1469,16 @@ class VoiceController(QObject):
                 self._response_payload = payload
                 self._response_event.set()
 
-    def on_bridge_speech_finished(self, req_id: str) -> None:
+    def on_bridge_speech_finished(
+        self,
+        req_id: str,
+        tts_provider: str = "",
+        tts_error: str = "",
+    ) -> None:
         with self._response_lock:
             if req_id == self._expected_speech_req_id:
+                self._last_bridge_tts_provider = tts_provider
+                self._last_bridge_tts_error = tts_error
                 self._expected_speech_req_id = None
                 self._speech_done_event.set()
 
@@ -1490,13 +1604,28 @@ class VoiceController(QObject):
 
             display_reply = (res.get("reply") or reply).strip()
             if web_loaded and res.get("status") == "done":
-                # Web Ultron handles ElevenLabs (eleven_multilingual_v2) audio directly inside QWebEngineView.
-                # Python pyttsx3 fallback is intentionally disabled while the web app is loaded.
+                with self._response_lock:
+                    self._last_bridge_tts_provider = ""
+                    self._last_bridge_tts_error = ""
                 self._set_state(STATE_SPEAKING)
                 self.subtitle_changed.emit(f"“{query}”", display_reply, 0)
-                self._speech_done_event.wait(timeout=46.0)
+                finished_speech = self._speech_done_event.wait(timeout=46.0)
+                with self._response_lock:
+                    tts_provider = self._last_bridge_tts_provider
+                    tts_error = self._last_bridge_tts_error
+                if not self._quit_event.is_set() and not self._cancel_event.is_set():
+                    if not finished_speech or tts_provider == "none":
+                        logger.warning(
+                            "Web Ultron TTS silent/failed (provider=%r, error=%r) — using local pyttsx3 fallback.",
+                            tts_provider,
+                            tts_error,
+                        )
+                        self._speaker.enqueue(reply)
             else:
+                self._set_state(STATE_SPEAKING)
                 self.subtitle_changed.emit(f"“{query}”", display_reply, 4500)
+                if not self._quit_event.is_set() and not self._cancel_event.is_set():
+                    self._speaker.enqueue(reply)
 
             if not self._quit_event.is_set() and not self._cancel_event.is_set():
                 self.subtitle_changed.emit(f"“{query}”", display_reply, 3800)
@@ -1506,23 +1635,35 @@ class VoiceController(QObject):
         finally:
             recognizer.pause_threshold = WAKE_PAUSE_THRESHOLD
             recognizer.non_speaking_duration = WAKE_NON_SPEAKING_DURATION
+            # Prevent dynamic_energy_threshold from drifting high after TTS playback (fixes deaf orb after ~2 turns)
+            recognizer.energy_threshold = min(max(recognizer.energy_threshold, 90), 320)
             with self._response_lock:
                 self._expected_speech_req_id = None
             self._set_state(STATE_IDLE)
+            logger.info("WAKE ARMED — listening for Jaago...")
             self._busy_lock.release()
 
     def _run_loop_with_source(self, sr, recognizer, source=None) -> None:
+        consecutive_errors = 0
         while not self._quit_event.is_set():
-            if self._manual_trigger.is_set():
-                self._manual_trigger.clear()
-                self._handle_query(recognizer, persistent_source=source)
-                continue
-
-            if self._current_state != STATE_IDLE:
-                time.sleep(0.05)
-                continue
-
             try:
+                if self._manual_trigger.is_set():
+                    self._manual_trigger.clear()
+                    self._handle_query(recognizer, persistent_source=source)
+                    consecutive_errors = 0
+                    continue
+
+                if self._current_state != STATE_IDLE:
+                    time.sleep(0.05)
+                    continue
+
+                # Check if persistent PyAudio stream dropped internally
+                if source is not None:
+                    stream = getattr(source, "stream", None)
+                    if stream is None:
+                        logger.warning("Persistent mic stream closed; reopening cleanly.")
+                        return
+
                 audio = capture_utterance(
                     recognizer,
                     timeout=WAKE_LISTEN_TIMEOUT_SEC,
@@ -1531,6 +1672,7 @@ class VoiceController(QObject):
                     silence_stop_sec=WAKE_PAUSE_THRESHOLD,
                     persistent_source=source,
                 )
+                consecutive_errors = 0
                 if self._quit_event.is_set():
                     break
                 if self._manual_trigger.is_set():
@@ -1557,16 +1699,33 @@ class VoiceController(QObject):
                         persistent_source=source,
                     )
             except sr.WaitTimeoutError:
+                consecutive_errors = 0
                 continue
-            except (AttributeError, OSError) as exc:
+            except (AttributeError, OSError, ValueError, RuntimeError) as exc:
+                consecutive_errors += 1
                 if source is not None:
-                    logger.warning("Persistent mic stream reset (%s); reopening.", exc)
+                    logger.warning(
+                        "Persistent mic stream glitch (%s) — closing and reopening stream.",
+                        exc,
+                    )
                     return
-                logger.warning("Wake loop recovered from audio error: %s", exc)
-                time.sleep(0.25)
+                logger.warning(
+                    "Wake loop recovered from audio error (#%d): %s",
+                    consecutive_errors,
+                    exc,
+                )
+                time.sleep(min(2.0, 0.25 * consecutive_errors))
             except Exception as exc:
-                logger.warning("Wake loop recovered from error: %s", exc)
-                time.sleep(0.25)
+                consecutive_errors += 1
+                logger.warning(
+                    "Wake loop recovered from unexpected error (#%d): %s",
+                    consecutive_errors,
+                    exc,
+                )
+                if source is not None and consecutive_errors >= 2:
+                    logger.warning("Reopening persistent mic stream after repeated errors.")
+                    return
+                time.sleep(min(2.0, 0.3 * consecutive_errors))
 
     def _run_loop(self) -> None:
         global _pyaudio_available, _ambient_calibrated
@@ -1582,35 +1741,77 @@ class VoiceController(QObject):
         recognizer.phrase_threshold = WAKE_PHRASE_THRESHOLD
 
         logger.info(
-            "ULTRON overlay voice worker started (wake words: %s, pause=%.2fs, chunk=%.2fs, bridge: %s).",
+            "ULTRON overlay voice worker started — WAKE ARMED (wake words: %s, pause=%.2fs, chunk=%.2fs, bridge: %s).",
             WAKE_WORD_VARIANTS,
             WAKE_PAUSE_THRESHOLD,
             WAKE_PHRASE_TIME_LIMIT_SEC,
             ULTRON_WEB_URL,
         )
 
-        while not self._quit_event.is_set():
-            if _pyaudio_available is not False:
-                try:
-                    with sr.Microphone() as source:
-                        if not _ambient_calibrated:
-                            recognizer.adjust_for_ambient_noise(source, duration=0.15)
-                            recognizer.energy_threshold = min(
-                                max(recognizer.energy_threshold, 110),
-                                280,
-                            )
-                            _ambient_calibrated = True
-                        _pyaudio_available = True
-                        self._run_loop_with_source(sr, recognizer, source=source)
-                    continue
-                except (AttributeError, OSError, ModuleNotFoundError, ImportError) as exc:
-                    _pyaudio_available = False
-                    logger.info(
-                        "PyAudio persistent microphone unavailable (%s); using fast-VAD sounddevice fallback.",
-                        exc,
-                    )
+        pyaudio_missing = False
+        pyaudio_fail_streak = 0
+        next_pyaudio_retry = 0.0
 
-            self._run_loop_with_source(sr, recognizer, source=None)
+        while not self._quit_event.is_set():
+            try:
+                now = time.monotonic()
+                use_pyaudio = (
+                    not pyaudio_missing
+                    and (pyaudio_fail_streak < 3 or now >= next_pyaudio_retry)
+                )
+                if use_pyaudio:
+                    try:
+                        with sr.Microphone() as source:
+                            if not _ambient_calibrated:
+                                recognizer.adjust_for_ambient_noise(source, duration=0.15)
+                                recognizer.energy_threshold = min(
+                                    max(recognizer.energy_threshold, 90),
+                                    280,
+                                )
+                                _ambient_calibrated = True
+                            _pyaudio_available = True
+                            pyaudio_fail_streak = 0
+                            self._set_state(STATE_IDLE)
+                            logger.info("WAKE ARMED — PyAudio microphone stream active.")
+                            self._run_loop_with_source(sr, recognizer, source=source)
+                        # Stream exited cleanly for reopen; brief pause lets Windows release audio handle
+                        if not self._quit_event.is_set():
+                            time.sleep(0.35)
+                        continue
+                    except (ModuleNotFoundError, ImportError, AttributeError) as exc:
+                        pyaudio_missing = True
+                        _pyaudio_available = False
+                        logger.info(
+                            "PyAudio unavailable (%s); using fast-VAD sounddevice fallback.",
+                            exc,
+                        )
+                    except OSError as exc:
+                        pyaudio_fail_streak += 1
+                        next_pyaudio_retry = time.monotonic() + 20.0
+                        logger.warning(
+                            "PyAudio stream error (#%d): %s — will reopen%s.",
+                            pyaudio_fail_streak,
+                            exc,
+                            " (temporarily using sounddevice)" if pyaudio_fail_streak >= 3 else "",
+                        )
+                        if pyaudio_fail_streak < 3:
+                            time.sleep(min(2.0, 0.4 * pyaudio_fail_streak))
+                            continue
+
+                # Temporary or permanent fallback to sounddevice fast-VAD listener
+                logger.info("WAKE ARMED — sounddevice fallback listener active.")
+                self._set_state(STATE_IDLE)
+                self._run_loop_with_source(sr, recognizer, source=None)
+            except Exception as exc:
+                logger.exception(
+                    "Voice worker outer loop recovered from error — resetting to WAKE ARMED: %s",
+                    exc,
+                )
+                try:
+                    self._set_state(STATE_IDLE)
+                except Exception:
+                    pass
+                time.sleep(0.6)
 
 
 # ---------------------------------------------------------------------------

@@ -6,8 +6,10 @@ inside a persistent PyQt6 QWebEngineView bridge so every spoken orb command:
   - Syncs automatically into the web chat history (localStorage)
   - Never duplicates Gemini calls inside Python
 
-Optional API keys in voice-lock/.env are used ONLY for local ElevenLabs TTS playback
-(falls back automatically to Windows SAPI pyttsx3 if unset or out of quota).
+Audio playback uses the web app's own ElevenLabs (eleven_multilingual_v2) player
+inside QWebEngineView (PlaybackRequiresUserGesture=False); Python pyttsx3 fallback
+is disabled while the web app is loaded, and JS audio console errors are logged to
+stdout and voice-lock/overlay.log.
 
 Launch silently with voice-lock/start-orb.bat (pythonw.exe, no console window).
 """
@@ -425,9 +427,7 @@ class UltronSpeaker:
             return
         with self._lock:
             self._stop_event.clear()
-            if self._speak_elevenlabs(clean):
-                return
-            self._speak_pyttsx3(clean)
+            self._speak_elevenlabs(clean)
 
 
 # ---------------------------------------------------------------------------
@@ -440,6 +440,60 @@ class UltronWebPage(QWebEnginePage):
     def __init__(self, profile: QWebEngineProfile, parent: Optional[QObject] = None) -> None:
         super().__init__(profile, parent)
         self.featurePermissionRequested.connect(self._on_permission_requested)
+
+    def javaScriptConsoleMessage(
+        self,
+        level: QWebEnginePage.JavaScriptConsoleMessageLevel,
+        message: str,
+        lineNumber: int,
+        sourceID: str,
+    ) -> None:
+        level_map = {
+            QWebEnginePage.JavaScriptConsoleMessageLevel.InfoMessageLevel: "INFO",
+            QWebEnginePage.JavaScriptConsoleMessageLevel.WarningMessageLevel: "WARN",
+            QWebEnginePage.JavaScriptConsoleMessageLevel.ErrorMessageLevel: "ERROR",
+        }
+        level_name = level_map.get(level, "LOG")
+        source_short = sourceID.rsplit("/", 1)[-1] if sourceID else "page"
+        formatted = f"[JS {level_name}] {message} ({source_short}:{lineNumber})"
+
+        # Highlight audio/TTS/ElevenLabs/autoplay messages and all warnings/errors to stdout
+        lower_msg = message.lower()
+        is_audio_related = any(
+            tok in lower_msg
+            for tok in (
+                "tts",
+                "elevenlabs",
+                "audio",
+                "play(",
+                "notallowed",
+                "autoplay",
+                "speech",
+                "audiocontext",
+                "voice",
+                "media",
+            )
+        )
+
+        if (
+            level
+            in (
+                QWebEnginePage.JavaScriptConsoleMessageLevel.WarningMessageLevel,
+                QWebEnginePage.JavaScriptConsoleMessageLevel.ErrorMessageLevel,
+            )
+            or is_audio_related
+        ):
+            if sys.stdout is not None:
+                try:
+                    print(formatted, flush=True)
+                except Exception:
+                    pass
+            if level == QWebEnginePage.JavaScriptConsoleMessageLevel.ErrorMessageLevel:
+                logger.error(formatted)
+            elif level == QWebEnginePage.JavaScriptConsoleMessageLevel.WarningMessageLevel:
+                logger.warning(formatted)
+            else:
+                logger.info(formatted)
 
     def _on_permission_requested(self, origin: QUrl, feature: QWebEnginePage.Feature) -> None:
         if feature == QWebEnginePage.Feature.MediaAudioCapture:
@@ -475,6 +529,7 @@ class MiniChatWindow(QWidget):
     visibility_changed = pyqtSignal(bool)
     bridge_ready_changed = pyqtSignal(bool)
     bridge_completed = pyqtSignal(str, dict)  # (request_id, result_dict)
+    bridge_speech_finished = pyqtSignal(str)  # (request_id)
 
     def __init__(self, web_url: str, app_parent: Optional[QObject] = None) -> None:
         super().__init__(
@@ -496,6 +551,9 @@ class MiniChatWindow(QWidget):
         self._active_req_id: Optional[str] = None
         self._active_req_started = 0.0
         self._pending_query: Optional[tuple[str, str]] = None
+        self._speech_req_id: Optional[str] = None
+        self._speech_wait_started = 0.0
+        self._speech_seen_speaking = False
 
         # Persistent disk profile so localStorage (keys, OAuth token, Memory history) survives restarts
         PROFILE_DIR.mkdir(parents=True, exist_ok=True)
@@ -510,6 +568,7 @@ class MiniChatWindow(QWidget):
         )
 
         self._page = UltronWebPage(self._profile, self)
+        self._page.setAudioMuted(False)
         self._view = QWebEngineView(self)
         self._view.setPage(self._page)
         self._view.setStyleSheet(
@@ -522,6 +581,8 @@ class MiniChatWindow(QWidget):
         settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanOpenWindows, True)
         settings.setAttribute(QWebEngineSettings.WebAttribute.Accelerated2dCanvasEnabled, True)
         settings.setAttribute(QWebEngineSettings.WebAttribute.WebGLEnabled, True)
+        # Allow web Ultron's ElevenLabs audio to autoplay automatically when triggered by the orb
+        settings.setAttribute(QWebEngineSettings.WebAttribute.PlaybackRequiresUserGesture, False)
 
         self._build_ui()
 
@@ -530,11 +591,15 @@ class MiniChatWindow(QWidget):
         self._poll_timer.setInterval(BRIDGE_POLL_INTERVAL_MS)
         self._poll_timer.timeout.connect(self._poll_active_request)
 
+        self._speech_poll_timer = QTimer(self)
+        self._speech_poll_timer.setInterval(240)
+        self._speech_poll_timer.timeout.connect(self._poll_speech_state)
+
         self._ready_timer = QTimer(self)
         self._ready_timer.setInterval(350)
         self._ready_timer.timeout.connect(self._check_bridge_ready)
 
-        logger.info("Mini Chat initialized in lazy-load mode (defers loading until opened or queried).")
+        logger.info("Mini Chat initialized in lazy-load mode (PlaybackRequiresUserGesture=False).")
 
     def _ensure_loaded(self) -> None:
         if self._load_started:
@@ -837,7 +902,7 @@ class MiniChatWindow(QWidget):
         js = (
             f"(() => {{"
             f"  if (!window.__ultronBridge) return false;"
-            f"  return window.__ultronBridge.submitCommand({json.dumps(req_id)}, {json.dumps(text)}, {{ skipTts: true }});"
+            f"  return window.__ultronBridge.submitCommand({json.dumps(req_id)}, {json.dumps(text)}, {{ skipTts: false }});"
             f"}})()"
         )
 
@@ -905,12 +970,57 @@ class MiniChatWindow(QWidget):
         self._poll_timer.stop()
         if self._active_req_id == req_id:
             self._active_req_id = None
-        self.bridge_completed.emit(req_id, payload)
+        enriched = dict(payload)
+        enriched["_webBridgeLoaded"] = self._bridge_ready
+        # Track web app's own ElevenLabs TTS playback so orb animates SPEAKING -> IDLE accurately
+        if enriched.get("status") == "done" and self._bridge_ready and (enriched.get("speechText") or enriched.get("reply")):
+            self._speech_req_id = req_id
+            self._speech_wait_started = time.monotonic()
+            self._speech_seen_speaking = False
+            self._speech_poll_timer.start()
+        self.bridge_completed.emit(req_id, enriched)
+
+    def _poll_speech_state(self) -> None:
+        req_id = self._speech_req_id
+        if not req_id:
+            self._speech_poll_timer.stop()
+            return
+
+        elapsed = time.monotonic() - self._speech_wait_started
+        if elapsed > 45.0:
+            self._finish_speech(req_id)
+            return
+
+        js = "window.__ultronBridge ? window.__ultronBridge.getState() : null"
+
+        def _on_state(state_obj) -> None:
+            if self._speech_req_id != req_id:
+                return
+            if not isinstance(state_obj, dict):
+                self._finish_speech(req_id)
+                return
+            st = state_obj.get("assistantState")
+            if st == "SPEAKING":
+                self._speech_seen_speaking = True
+                return
+            # Allow a short grace window for React to enter SPEAKING before concluding playback ended
+            if self._speech_seen_speaking or elapsed >= 1.2:
+                self._finish_speech(req_id)
+
+        self._page.runJavaScript(js, _on_state)
+
+    def _finish_speech(self, req_id: str) -> None:
+        self._speech_poll_timer.stop()
+        if self._speech_req_id == req_id:
+            self._speech_req_id = None
+            self.bridge_speech_finished.emit(req_id)
 
     def cancel_active_request(self) -> None:
         self._poll_timer.stop()
+        self._speech_poll_timer.stop()
         self._pending_query = None
         self._active_req_id = None
+        self._speech_req_id = None
         if self._bridge_ready:
             self._page.runJavaScript(
                 "if (window.__ultronBridge) window.__ultronBridge.stop();"
@@ -935,8 +1045,10 @@ class VoiceController(QObject):
         self._manual_trigger = threading.Event()
         self._cancel_event = threading.Event()
         self._response_event = threading.Event()
+        self._speech_done_event = threading.Event()
         self._response_lock = threading.Lock()
         self._expected_req_id: Optional[str] = None
+        self._expected_speech_req_id: Optional[str] = None
         self._response_payload: Optional[dict] = None
         self._busy_lock = threading.Lock()
         self._current_state = STATE_IDLE
@@ -953,6 +1065,7 @@ class VoiceController(QObject):
         self._quit_event.set()
         self._cancel_event.set()
         self._response_event.set()
+        self._speech_done_event.set()
         self._speaker.stop()
 
     def on_bridge_completed(self, req_id: str, payload: dict) -> None:
@@ -961,11 +1074,18 @@ class VoiceController(QObject):
                 self._response_payload = payload
                 self._response_event.set()
 
+    def on_bridge_speech_finished(self, req_id: str) -> None:
+        with self._response_lock:
+            if req_id == self._expected_speech_req_id:
+                self._expected_speech_req_id = None
+                self._speech_done_event.set()
+
     def toggle_listen_or_interrupt(self) -> None:
         """Click handler: start listening, cancel listening/thinking, or interrupt speaking."""
         if self._current_state in (STATE_SPEAKING, STATE_THINKING, STATE_LISTENING):
             self._cancel_event.set()
             self._response_event.set()
+            self._speech_done_event.set()
             self._speaker.stop()
             self.bridge_cancel_requested.emit()
             self._set_state(STATE_IDLE)
@@ -979,12 +1099,14 @@ class VoiceController(QObject):
         self._current_state = state
         self.state_changed.emit(state)
 
-    def _ask_web_ultron(self, query: str) -> dict:
+    def _ask_web_ultron(self, query: str) -> tuple[str, dict]:
         req_id = f"orb-{uuid.uuid4().hex[:10]}"
         with self._response_lock:
             self._expected_req_id = req_id
+            self._expected_speech_req_id = req_id
             self._response_payload = None
             self._response_event.clear()
+            self._speech_done_event.clear()
 
         self.bridge_submit_requested.emit(req_id, query)
 
@@ -995,12 +1117,15 @@ class VoiceController(QObject):
             self._response_payload = None
 
         if not finished or payload is None:
-            return {
+            with self._response_lock:
+                self._expected_speech_req_id = None
+            return req_id, {
                 "status": "error",
                 "reply": "Web Ultron se timely response nahi mila boss. Dobara try karo.",
                 "hasGeminiKey": True,
+                "_webBridgeLoaded": False,
             }
-        return payload
+        return req_id, payload
 
     def _handle_query(self, recognizer, pre_captured_query: str = "") -> None:
         if not self._busy_lock.acquire(blocking=False):
@@ -1041,11 +1166,12 @@ class VoiceController(QObject):
             self._set_state(STATE_THINKING)
             self.subtitle_changed.emit(f"“{query}”", "Thinking...", 0)
 
-            res = self._ask_web_ultron(query)
+            _req_id, res = self._ask_web_ultron(query)
             if self._quit_event.is_set() or self._cancel_event.is_set():
                 return
 
             reply = (res.get("speechText") or res.get("reply") or "").strip()
+            web_loaded = bool(res.get("_webBridgeLoaded"))
             if not reply:
                 self.subtitle_changed.emit(f"“{query}”", "Done.", 2400)
                 return
@@ -1053,21 +1179,26 @@ class VoiceController(QObject):
             if res.get("status") == "error" and not res.get("hasGeminiKey", True):
                 hint = "Right-click orb → Show Mini Chat → Settings to add your Gemini key."
                 self.subtitle_changed.emit("SETUP NEEDED", hint, 6000)
-                self._set_state(STATE_SPEAKING)
-                self._speaker.speak("Settings mein Gemini API key add karo boss.")
                 return
 
-            self._set_state(STATE_SPEAKING)
             display_reply = (res.get("reply") or reply).strip()
-            self.subtitle_changed.emit(f"“{query}”", display_reply, 0)
-            self._speaker.speak(reply)
+            if web_loaded and res.get("status") == "done":
+                # Web Ultron handles ElevenLabs (eleven_multilingual_v2) audio directly inside QWebEngineView.
+                # Python pyttsx3 fallback is intentionally disabled while the web app is loaded.
+                self._set_state(STATE_SPEAKING)
+                self.subtitle_changed.emit(f"“{query}”", display_reply, 0)
+                self._speech_done_event.wait(timeout=46.0)
+            else:
+                self.subtitle_changed.emit(f"“{query}”", display_reply, 4500)
 
             if not self._quit_event.is_set() and not self._cancel_event.is_set():
-                self.subtitle_changed.emit(f"“{query}”", display_reply, 4000)
+                self.subtitle_changed.emit(f"“{query}”", display_reply, 3800)
         except Exception as exc:
             logger.exception("Error handling voice query: %s", exc)
             self.subtitle_changed.emit("ERROR", str(exc)[:110], 4200)
         finally:
+            with self._response_lock:
+                self._expected_speech_req_id = None
             self._set_state(STATE_IDLE)
             self._busy_lock.release()
 
@@ -1258,6 +1389,7 @@ class UltronOrbOverlay(QWidget):
         self._controller.bridge_submit_requested.connect(self._mini_chat.submit_query)
         self._controller.bridge_cancel_requested.connect(self._mini_chat.cancel_active_request)
         self._mini_chat.bridge_completed.connect(self._controller.on_bridge_completed)
+        self._mini_chat.bridge_speech_finished.connect(self._controller.on_bridge_speech_finished)
         self._mini_chat.visibility_changed.connect(lambda _visible: self._sync_anim_timer())
 
         self._last_tick = time.monotonic()

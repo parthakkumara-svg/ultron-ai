@@ -1,5 +1,6 @@
 import { createClient, type RealtimeChannel, type SupabaseClient } from '@supabase/supabase-js'
 import { MAX_STORED_MESSAGES } from '../constants/defaults'
+import { compareMessagesChronologically } from './storage'
 import type { AgentRole, ChatMessage } from '../types/ultron'
 
 export const SUPABASE_MEMORY_TABLE = 'ultron_memory'
@@ -143,7 +144,7 @@ export async function fetchRemoteMessages(
     const parsed = (data ?? [])
       .map(rowToChatMessage)
       .filter((m): m is ChatMessage => m !== null)
-      .sort((a, b) => a.timestamp - b.timestamp || a.id.localeCompare(b.id))
+      .sort(compareMessagesChronologically)
 
     return { ok: true, messages: parsed }
   } catch (err) {

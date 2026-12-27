@@ -1,3 +1,8 @@
+import {
+  hasExplicitOpenYouTubeIntent,
+  isCreatorContentPrompt,
+  stripSurroundingQuotes,
+} from './actionParser'
 import { LANGUAGE_DIRECTIVES, TONE_DIRECTIVES } from '../constants/defaults'
 import { generateUltronReply, type GeminiRetryHandler } from './gemini'
 import { generateGroqReply, resolveGroqApiKey } from './groq'
@@ -20,7 +25,7 @@ export const AGENT_ROLE_META: Record<AgentRole, AgentRoleMeta> = {
     role: 'CREATOR',
     label: 'CREATOR',
     directive:
-      'Active agent role: CREATOR — expert YouTube & content strategist. Craft punchy video ideas, hooks, scripts, titles, descriptions, tags, and thumbnail prompts tailored for high retention. Keep spoken summaries crisp (2-4 sentences unless script details are requested).',
+      'Active agent role: CREATOR — expert YouTube & content strategist. Craft punchy video ideas, hooks, scripts, titles, descriptions, tags, and thumbnail prompts tailored for high retention. Keep spoken summaries crisp (2-4 sentences unless script details are requested). CRITICAL: Do NOT emit <<ACTION>> open_url or youtube_search tags unless the user explicitly asked to open or play YouTube.',
   },
   RESEARCHER: {
     role: 'RESEARCHER',
@@ -39,9 +44,6 @@ export const AGENT_ROLE_META: Record<AgentRole, AgentRoleMeta> = {
 const OPERATOR_PATTERN =
   /\b(?:open|kholo|khol\s*do|launch|visit|go\s+to|goto|chalao|timer|pomodoro|countdown|alarm|gmail|email|emails|mail|inbox|unread|calendar|events?|schedule|meeting|note\s+likho|notes?|todo|reminder|bookmark|browser|chrome|edge|firefox|brave|youtube\s+pe|google\s+pe|amazon\s+pe|flipkart\s+pe|search\s+karo|dhundho|stats|subscribers?)\b|खोलो|खोल|चलाओ|ईमेल|मेल|कैलेंडर|टाइमर|नोट/iu
 
-const CREATOR_PATTERN =
-  /\b(?:script|hook|thumbnail|thumb\s*nail|video\s+ideas?|youtube\s+(?:idea|title|script|description|tag|seo|channel\s+plan)|titles?|descriptions?|tags?|captions?|hashtags?|shorts?\s+idea|reel\s+idea|reels?\s+script|content\s+idea|content\s+plan|blog\s+post|storyboard|outline|intro\s+likho|outro)\b|स्क्रिप्ट|थंबनेल|टाइटल|टैग|डिस्क्रिप्शन|आइडिया/iu
-
 const RESEARCHER_PATTERN =
   /\b(?:debug|error|exception|traceback|stack\s*trace|bug|fix\s+(?:this|the|my)?\s*code|compile|syntax|algorithm|complexity|big\s*o|architecture|explain|how\s+(?:does|do|to|can)|why\s+(?:does|is|did|are)|difference\s+between|compare|vs\b|react|typescript|javascript|python|rust|golang|java|c\+\+|sql|database|supabase|api|rest|graphql|docker|git|vercel|llm|transformer|neural|quantum|physics|math|kaise\s+(?:kaam|hota|kare|banta)|kya\s+hota\s+hai|samjhao|code\s+(?:batao|likho|explain))\b|समझाओ|कैसे\s+काम|कोड|बग|एरर/iu
 
@@ -50,12 +52,15 @@ const RESEARCHER_PATTERN =
  * Classifies every user request into OPERATOR, CREATOR, RESEARCHER, or GENERAL.
  */
 export function classifyAgentRole(rawInput: string, hasLocalOperatorMatch = false): AgentRole {
-  if (hasLocalOperatorMatch) return 'OPERATOR'
-  const text = rawInput.trim()
+  const text = stripSurroundingQuotes(rawInput)
   if (!text) return 'GENERAL'
 
-  // Check CREATOR before OPERATOR so "YouTube script/title/thumbnail idea" routes to CREATOR
-  if (CREATOR_PATTERN.test(text)) return 'CREATOR'
+  // Content-creation queries mentioning "video", "short", or "YouTube" MUST route to CREATOR
+  // unless the user explicitly commanded to open/play YouTube.
+  if (isCreatorContentPrompt(text) && !hasExplicitOpenYouTubeIntent(text)) {
+    return 'CREATOR'
+  }
+  if (hasLocalOperatorMatch) return 'OPERATOR'
   if (OPERATOR_PATTERN.test(text)) return 'OPERATOR'
   if (RESEARCHER_PATTERN.test(text)) return 'RESEARCHER'
   return 'GENERAL'
@@ -97,7 +102,7 @@ const CONFIRM_NO_PATTERN =
  * asks for explicit voice confirmation before proceeding.
  */
 export function evaluateGuardianSafety(rawInput: string): GuardianDecision | null {
-  const clean = rawInput.trim()
+  const clean = stripSurroundingQuotes(rawInput)
   if (!clean) return null
 
   for (const rule of GUARDIAN_RULES) {
@@ -115,7 +120,7 @@ export function evaluateGuardianSafety(rawInput: string): GuardianDecision | nul
 }
 
 export function matchGuardianConfirmation(rawInput: string): 'confirm' | 'cancel' | null {
-  const clean = rawInput.trim()
+  const clean = stripSurroundingQuotes(rawInput)
   if (!clean || clean.length > 48) return null
   if (CONFIRM_YES_PATTERN.test(clean)) return 'confirm'
   if (CONFIRM_NO_PATTERN.test(clean)) return 'cancel'

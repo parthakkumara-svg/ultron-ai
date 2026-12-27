@@ -1,3 +1,8 @@
+import {
+  hasExplicitOpenYouTubeIntent,
+  isCreatorContentPrompt,
+  stripSurroundingQuotes,
+} from './actionParser'
 import type { BrowserTarget, LanguageMode, UltronAction } from '../types/ultron'
 
 export interface LocalSiteIntent {
@@ -433,12 +438,15 @@ function formatOpenCopy(
 }
 
 function normalizePrompt(raw: string): string {
-  return raw
-    .trim()
+  const withoutQuotes = stripSurroundingQuotes(raw)
+  const stripped = withoutQuotes
     .replace(/[?.!।,]+$/g, '')
+    .trim()
+  return stripSurroundingQuotes(stripped)
     .replace(/\s+/g, ' ')
     .replace(/^(?:hey\s+ultron|ultron|please|pls|can\s+you|could\s+you|zara|bhai|yaar|bro)\s+/i, '')
     .replace(/\s+(?:please|pls|for\s+me|jaldi|now)$/i, '')
+    .replace(/[?.!।,]+$/g, '')
     .trim()
 }
 
@@ -451,12 +459,10 @@ function normalizeSiteKey(raw: string): string {
 }
 
 function cleanOpenTarget(raw: string): string {
-  return raw
-    .trim()
+  const cleaned = stripSurroundingQuotes(raw)
     .replace(/^(?:the|a|an)\s+/i, '')
     .replace(/\s+(?:website|site|web\s*app|app|page|tab|in\s+(?:a\s+)?new\s+tab|in\s+browser|new\s+tab|browser\s+me|browser\s+mein)$/i, '')
-    .replace(/^[`"']|[`"']$/g, '')
-    .trim()
+  return stripSurroundingQuotes(cleaned)
 }
 
 function capitalizeLabel(word: string): string {
@@ -470,6 +476,10 @@ function hasMultiTaskConnector(prompt: string): boolean {
 
 function shouldDeferToApiOrAi(prompt: string): boolean {
   const lower = prompt.toLowerCase()
+  // Never hijack content-creation prompts (ideas, scripts, titles, descriptions, etc.)
+  if (isCreatorContentPrompt(prompt) && !hasExplicitOpenYouTubeIntent(prompt)) {
+    return true
+  }
   // Never hijack explicit Workspace API, Notes, or Timer requests
   if (
     /\b(?:timer|pomodoro|countdown|alarm)\b/.test(lower) ||
@@ -496,8 +506,7 @@ function buildSearchIntent(
   rawQuery: string,
   lang: LanguageMode,
 ): LocalSiteIntent | null {
-  const query = rawQuery
-    .trim()
+  const query = stripSurroundingQuotes(rawQuery)
     .replace(/\s+(?:karo|kar\s+do|kijiye|please|pls|now|jaldi)$/i, '')
     .trim()
   if (!query || query.length < 1) return null

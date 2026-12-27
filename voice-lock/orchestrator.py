@@ -51,14 +51,55 @@ _OPERATOR_RE = re.compile(
     re.IGNORECASE | re.UNICODE,
 )
 
+_SURROUNDING_QUOTES_RE = re.compile(r'^[`"“”‘’\']+|[`"“”‘’\']+$')
+
+
+def strip_surrounding_quotes(text: str) -> str:
+    """Repeatedly strip leading/trailing straight and curly quotes."""
+    clean = (text or "").strip()
+    while clean and _SURROUNDING_QUOTES_RE.search(clean):
+        updated = _SURROUNDING_QUOTES_RE.sub("", clean).strip()
+        if updated == clean:
+            break
+        clean = updated
+    return clean
+
+
 _CREATOR_RE = re.compile(
-    r"\b(?:script|hook|thumbnail|thumb\s*nail|video\s+ideas?|youtube\s+(?:idea|title|script|"
-    r"description|tag|seo|channel\s+plan)|titles?|descriptions?|tags?|captions?|hashtags?|"
-    r"shorts?\s+idea|reel\s+idea|reels?\s+script|content\s+idea|content\s+plan|blog\s+post|"
-    r"storyboard|outline|intro\s+likho|outro)\b"
-    r"|स्क्रिप्ट|थंबनेल|टाइटल|टैग|डिस्क्रिप्शन|आइडिया",
+    r"\b(?:script|hook|thumbnail|thumb\s*nail|video\s+(?:ideas?|script|title|description|tag|tags|concept|hook|outline)|"
+    r"short\s+video|shorts?\s+(?:idea|video|script|title|description|tag)|"
+    r"youtube\s+(?:idea|title|script|description|tag|seo|channel\s+plan)|"
+    r"titles?|descriptions?|tags?|captions?|hashtags?|"
+    r"reel\s+(?:idea|script|title|caption|ka|ke|ki)|reels?\s+script|"
+    r"content\s+(?:idea|plan|banao)|blog\s+post|storyboard|outline|intro\s+likho|outro|"
+    r"video\s+(?:ka|ke|ki)\s+(?:idea|title|script|description|tag|concept|hook)|"
+    r"(?:idea|script|title|description|tag|hook)\s+banao)\b"
+    r"|स्क्रिप्ट|थंबनेल|टाइटल|टैग|डिस्क्रिप्शन|आइडिया|शॉर्ट\s+वीडियो",
     re.IGNORECASE | re.UNICODE,
 )
+
+_EXPLICIT_YOUTUBE_OPEN_RE = re.compile(
+    r"\b(?:youtube|yt|you\s+tube)\s+(?:kholo|khol\s*do|open(?:\s*karo|\s*kar\s*do)?|launch(?:\s*karo)?|chalao|chala\s*do|play)\b"
+    r"|\b(?:open|launch|visit|go\s+to|goto|play|watch)\b.{0,28}\b(?:youtube|yt|you\s+tube)\b"
+    r"|\b(?:youtube|yt|you\s+tube)\s+(?:pe|par|me|mein)\b.{1,60}\b(?:chalao|chala\s*do|play|search|dhundho|dhoondo|dikhao|lagao|dekho)\b"
+    r"|यूट्यूब\s*(?:खोलो|खोल|चलाओ)",
+    re.IGNORECASE | re.UNICODE,
+)
+
+
+def is_creator_content_prompt(text: str) -> bool:
+    clean = strip_surrounding_quotes(text)
+    if not clean:
+        return False
+    return bool(_CREATOR_RE.search(clean))
+
+
+def has_explicit_open_youtube_intent(text: str) -> bool:
+    clean = strip_surrounding_quotes(text)
+    if not clean:
+        return False
+    return bool(_EXPLICIT_YOUTUBE_OPEN_RE.search(clean))
+
 
 _RESEARCHER_RE = re.compile(
     r"\b(?:debug|error|exception|traceback|stack\s*trace|bug|fix\s+(?:this|the|my)?\s*code|"
@@ -133,10 +174,10 @@ class GuardianDecision:
 
 def classify_agent_role(text: str) -> str:
     """Classify a user request into OPERATOR, CREATOR, RESEARCHER, or GENERAL."""
-    clean = (text or "").strip()
+    clean = strip_surrounding_quotes(text)
     if not clean:
         return ROLE_GENERAL
-    if _CREATOR_RE.search(clean):
+    if is_creator_content_prompt(clean) and not has_explicit_open_youtube_intent(clean):
         return ROLE_CREATOR
     if _OPERATOR_RE.search(clean):
         return ROLE_OPERATOR
@@ -147,7 +188,8 @@ def classify_agent_role(text: str) -> str:
 
 def classify_with_optional_groq(text: str, api_key: Optional[str] = None) -> str:
     """Classify using deterministic rules first; optionally refine GENERAL via fast Groq."""
-    local_role = classify_agent_role(text)
+    clean = strip_surrounding_quotes(text)
+    local_role = classify_agent_role(clean)
     if local_role != ROLE_GENERAL:
         return local_role
 
@@ -176,7 +218,7 @@ def classify_with_optional_groq(text: str, api_key: Optional[str] = None) -> str
                             "OPERATOR, CREATOR, RESEARCHER, GENERAL."
                         ),
                     },
-                    {"role": "user", "content": text.strip()},
+                    {"role": "user", "content": clean},
                 ],
             },
             timeout=3.0,
@@ -201,7 +243,7 @@ def classify_with_optional_groq(text: str, api_key: Optional[str] = None) -> str
 
 def evaluate_guardian_safety(text: str) -> Optional[GuardianDecision]:
     """Intercept destructive or external actions so Ultron requires voice confirmation."""
-    clean = (text or "").strip()
+    clean = strip_surrounding_quotes(text)
     if not clean:
         return None
     for pattern, reason in _GUARDIAN_RULES:
@@ -221,7 +263,7 @@ def evaluate_guardian_safety(text: str) -> Optional[GuardianDecision]:
 
 def match_guardian_confirmation(text: str) -> Optional[str]:
     """Return 'confirm', 'cancel', or None for a spoken reply to a Guardian prompt."""
-    clean = (text or "").strip()
+    clean = strip_surrounding_quotes(text)
     if not clean or len(clean) > 48:
         return None
     if _CONFIRM_YES_RE.match(clean):

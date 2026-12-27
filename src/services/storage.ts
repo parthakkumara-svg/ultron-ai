@@ -99,6 +99,17 @@ export function saveGoogleSession(session: GoogleAuthSession | null): void {
   }
 }
 
+/**
+ * Strict chronological comparator that guarantees a user prompt always appears
+ * BEFORE the corresponding assistant reply when timestamps collide (note: 'msg-m'
+ * sorts alphabetically before 'msg-u', which previously flipped local replies).
+ */
+export function compareMessagesChronologically(a: ChatMessage, b: ChatMessage): number {
+  if (a.timestamp !== b.timestamp) return a.timestamp - b.timestamp
+  if (a.role !== b.role) return a.role === 'user' ? -1 : 1
+  return a.id.localeCompare(b.id)
+}
+
 export function loadMessages(): ChatMessage[] {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEYS.messages)
@@ -116,6 +127,7 @@ export function loadMessages(): ChatMessage[] {
           typeof item.text === 'string' &&
           typeof item.timestamp === 'number',
       )
+      .sort(compareMessagesChronologically)
       .slice(-MAX_STORED_MESSAGES)
   } catch {
     return []

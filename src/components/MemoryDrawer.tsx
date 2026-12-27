@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Check,
   CheckSquare,
@@ -13,6 +13,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react'
+import { compareMessagesChronologically } from '../services/storage'
 import type { AssistantState, ChatMessage, UltronNote } from '../types/ultron'
 
 export type SideDrawerTab = 'memory' | 'notes'
@@ -70,6 +71,10 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const endRef = useRef<HTMLDivElement | null>(null)
 
+  const orderedMessages = useMemo(
+    () => [...messages].sort(compareMessagesChronologically),
+    [messages],
+  )
   const pendingCount = notes.filter((n) => !n.completed).length
   const completedCount = notes.length - pendingCount
 
@@ -239,7 +244,7 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
                   </p>
                 </div>
               ) : (
-                messages.map((msg) => {
+                orderedMessages.map((msg) => {
                   const isUser = msg.role === 'user'
                   const isCopied = copiedId === msg.id
                   const isReplaying = replayingMessageId === msg.id && assistantState === 'SPEAKING'

@@ -82,7 +82,13 @@ PROFILE_DIR = BASE_DIR / ".orb-web-profile"
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
-from orchestrator import VALID_ROLES, classify_with_optional_groq
+from orchestrator import (
+    VALID_ROLES,
+    classify_with_optional_groq,
+    has_explicit_open_youtube_intent,
+    is_creator_content_prompt,
+    strip_surrounding_quotes,
+)
 
 load_dotenv(ENV_PATH)
 
@@ -1667,7 +1673,7 @@ class VoiceController(QObject):
 
         try:
             self._cancel_event.clear()
-            query = pre_captured_query.strip()
+            query = strip_surrounding_quotes(pre_captured_query)
             follow_up_mode = False
 
             while not self._quit_event.is_set() and not self._cancel_event.is_set():
@@ -1720,7 +1726,9 @@ class VoiceController(QObject):
                         self._set_state(STATE_IDLE)
                         self.hide_subtitle.emit()
                         return
-                    query = transcribe_audio(recognizer, audio, language="en-IN")
+                    query = strip_surrounding_quotes(
+                        transcribe_audio(recognizer, audio, language="en-IN")
+                    )
 
                 if self._quit_event.is_set() or self._cancel_event.is_set():
                     return
@@ -1764,13 +1772,25 @@ class VoiceController(QObject):
 
                 # Open URL actions in Google Chrome by default (or explicitly requested browser)
                 # using a detached subprocess so closing the browser never exits the orb.
+                # Defense-in-depth: never open YouTube on CREATOR prompts without explicit open/play intent.
                 action_url = (res.get("actionUrl") or "").strip()
                 if action_url:
-                    open_url_in_browser(
-                        action_url,
-                        preferred_browser=res.get("targetBrowser"),
-                        query_hint=query,
+                    is_youtube_url = bool(
+                        re.search(r"^https?://(?:www\.|m\.)?(?:youtube\.com|youtu\.be)\b", action_url, re.IGNORECASE)
                     )
+                    suppress_youtube = (
+                        is_youtube_url
+                        and is_creator_content_prompt(query)
+                        and not has_explicit_open_youtube_intent(query)
+                    )
+                    if suppress_youtube:
+                        _console_log(f"[ORCHESTRATOR] Suppressed false YouTube open for CREATOR query: {query}")
+                    else:
+                        open_url_in_browser(
+                            action_url,
+                            preferred_browser=res.get("targetBrowser"),
+                            query_hint=query,
+                        )
 
                 reply = (res.get("speechText") or res.get("reply") or "").strip()
                 web_loaded = bool(res.get("_webBridgeLoaded"))

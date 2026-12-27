@@ -7,7 +7,7 @@ import {
   LANGUAGE_LABELS,
   MAX_STORED_MESSAGES,
 } from '../constants/defaults'
-import { parseGeminiResponse } from '../services/actionParser'
+import { parseGeminiResponse, stripSurroundingQuotes } from '../services/actionParser'
 import { GeminiError } from '../services/gemini'
 import {
   formatEmailsForGemini,
@@ -42,6 +42,7 @@ import {
 } from '../services/speech'
 import {
   clearMessages,
+  compareMessagesChronologically,
   loadGoogleSession,
   loadMessages,
   loadNotes,
@@ -276,7 +277,7 @@ export function useUltronEngine() {
       const fresh = items.filter((m) => !seen.has(m.id))
       if (fresh.length === 0) return prev
       return [...prev, ...fresh]
-        .sort((a, b) => a.timestamp - b.timestamp || a.id.localeCompare(b.id))
+        .sort(compareMessagesChronologically)
         .slice(-MAX_STORED_MESSAGES)
     })
     void pushMessagesToSupabase(items)
@@ -319,7 +320,7 @@ export function useUltronEngine() {
         }
 
         return Array.from(mergedById.values())
-          .sort((a, b) => a.timestamp - b.timestamp || a.id.localeCompare(b.id))
+          .sort(compareMessagesChronologically)
           .slice(-MAX_STORED_MESSAGES)
       })
     })
@@ -329,7 +330,7 @@ export function useUltronEngine() {
         setMessages((prev) => {
           if (prev.some((m) => m.id === incoming.id)) return prev
           return [...prev, incoming]
-            .sort((a, b) => a.timestamp - b.timestamp || a.id.localeCompare(b.id))
+            .sort(compareMessagesChronologically)
             .slice(-MAX_STORED_MESSAGES)
         })
       },
@@ -1167,7 +1168,7 @@ export function useUltronEngine() {
         preMatched?.onTurnComplete?.(result)
       }
 
-      const rawPrompt = rawInput.trim()
+      const rawPrompt = stripSurroundingQuotes(rawInput)
       if (!rawPrompt) {
         setRetryStatus(null)
         setAssistantState('IDLE')
@@ -1272,19 +1273,20 @@ export function useUltronEngine() {
           console.info(`[ULTRON Guardian] Confirmed action: "${prompt}"`)
         } else if (decision === 'cancel') {
           const cancelReply = 'Cancel कर दिया boss। कोई action execute नहीं किया।'
+          const baseTs = Date.now()
           setActiveAgent('OPERATOR')
           appendMessages([
             {
               id: makeId('msg-u'),
               role: 'user',
               text: rawPrompt,
-              timestamp: Date.now(),
+              timestamp: baseTs,
             },
             {
               id: makeId('msg-m'),
               role: 'model',
               text: cancelReply,
-              timestamp: Date.now(),
+              timestamp: baseTs + 1,
               modelUsed: 'guardian',
               agentRole: 'OPERATOR',
             },
@@ -1321,6 +1323,7 @@ export function useUltronEngine() {
         const guardianHit = evaluateGuardianSafety(prompt)
         if (guardianHit?.requiresConfirmation) {
           pendingGuardianPromptRef.current = prompt
+          const baseTs = Date.now()
           setActiveAgent('OPERATOR')
           console.info(`[ULTRON Guardian] Confirmation required (${guardianHit.reason}): "${prompt}"`)
           appendMessages([
@@ -1328,13 +1331,13 @@ export function useUltronEngine() {
               id: makeId('msg-u'),
               role: 'user',
               text: prompt,
-              timestamp: Date.now(),
+              timestamp: baseTs,
             },
             {
               id: makeId('msg-m'),
               role: 'model',
               text: guardianHit.promptText,
-              timestamp: Date.now(),
+              timestamp: baseTs + 1,
               modelUsed: 'guardian',
               agentRole: 'OPERATOR',
             },
@@ -1380,17 +1383,18 @@ export function useUltronEngine() {
           externalUrlOpen,
         })
 
+        const baseTs = Date.now()
         const userMessage: ChatMessage = {
           id: makeId('msg-u'),
           role: 'user',
           text: prompt,
-          timestamp: Date.now(),
+          timestamp: baseTs,
         }
         const modelMessage: ChatMessage = {
           id: makeId('msg-m'),
           role: 'model',
           text: localSite.displayText,
-          timestamp: Date.now(),
+          timestamp: baseTs + 1,
           action: localSite.action,
           modelUsed: 'local-site',
           agentRole: 'OPERATOR',
@@ -1467,7 +1471,7 @@ export function useUltronEngine() {
             id: makeId('msg-m'),
             role: 'model',
             text: googleResult.spokenText,
-            timestamp: Date.now(),
+            timestamp: Math.max(Date.now(), userMessage.timestamp + 1),
             action: localGmail,
             resultData: googleResult.resultData,
             modelUsed: googleResult.modelUsed,
@@ -1599,7 +1603,7 @@ export function useUltronEngine() {
           id: makeId('msg-m'),
           role: 'model',
           text: finalDisplayText,
-          timestamp: Date.now(),
+          timestamp: Math.max(Date.now(), userMessage.timestamp + 1),
           action: parsed.action ?? undefined,
           resultData,
           modelUsed: finalModelUsed,
@@ -2378,14 +2382,17 @@ export function useUltronEngine() {
 
   const submitTextCommand = useCallback(
     (text: string) => {
-      if (stateRef.current === 'SPEAKING' && matchStopInterrupt(text)) {
+      const cleanedText = stripSurroundingQuotes(text)
+      if (!cleanedText) return
+
+      if (stateRef.current === 'SPEAKING' && matchStopInterrupt(cleanedText)) {
         stopAll()
         return
       }
 
       // Match standalone site names/domains/searches and open synchronously inside the
       // form submit / button click call stack BEFORE any state update, unlock, await, or API call.
-      const localSite = matchLocalSiteIntent(text, settingsRef.current.languageMode)
+      const localSite = matchLocalSiteIntent(cleanedText, settingsRef.current.languageMode)
       const openStatus: OpenTabStatus = localSite
         ? openUrlInNewTab(localSite.action.url)
         : 'blocked'
@@ -2394,7 +2401,7 @@ export function useUltronEngine() {
       sfxEngine.unlock()
       stopCommandListener()
       void processUserPrompt(
-        text,
+        cleanedText,
         localSite ? { intent: localSite, openStatus, isUserGesture: true } : undefined,
       )
     },

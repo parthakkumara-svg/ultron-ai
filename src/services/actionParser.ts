@@ -7,6 +7,40 @@ export interface ParsedGeminiReply {
   actionParseWarning?: string
 }
 
+const SURROUNDING_QUOTES_REGEX = /^[`"“”‘’']+|[`"“”‘’']+$/g
+
+/**
+ * Strips leading/trailing straight and curly quotes repeatedly so commands like
+ * “YouTube kholo” normalize cleanly to YouTube kholo.
+ */
+export function stripSurroundingQuotes(input: string): string {
+  let clean = input.trim()
+  while (clean && SURROUNDING_QUOTES_REGEX.test(clean)) {
+    const next = clean.replace(SURROUNDING_QUOTES_REGEX, '').trim()
+    if (next === clean) break
+    clean = next
+  }
+  return clean
+}
+
+export const CREATOR_CONTENT_PATTERN =
+  /\b(?:script|hook|thumbnail|thumb\s*nail|video\s+(?:ideas?|script|title|description|tag|tags|concept|hook|outline)|short\s+video|shorts?\s+(?:idea|video|script|title|description|tag)|youtube\s+(?:idea|title|script|description|tag|seo|channel\s+plan)|titles?|descriptions?|tags?|captions?|hashtags?|reel\s+(?:idea|script|title|caption|ka|ke|ki)|reels?\s+script|content\s+(?:idea|plan|banao)|blog\s+post|storyboard|outline|intro\s+likho|outro|video\s+(?:ka|ke|ki)\s+(?:idea|title|script|description|tag|concept|hook)|(?:idea|script|title|description|tag|hook)\s+banao)\b|स्क्रिप्ट|थंबनेल|टाइटल|टैग|डिस्क्रिप्शन|आइडिया|शॉर्ट\s+वीडियो/iu
+
+export function isCreatorContentPrompt(input: string): boolean {
+  const clean = stripSurroundingQuotes(input)
+  if (!clean) return false
+  return CREATOR_CONTENT_PATTERN.test(clean)
+}
+
+const EXPLICIT_YOUTUBE_OPEN_PATTERN =
+  /\b(?:youtube|yt|you\s+tube)\s+(?:kholo|khol\s*do|open(?:\s*karo|\s*kar\s*do)?|launch(?:\s*karo)?|chalao|chala\s*do|play)\b|\b(?:open|launch|visit|go\s+to|goto|play|watch)\b.{0,28}\b(?:youtube|yt|you\s+tube)\b|\b(?:youtube|yt|you\s+tube)\s+(?:pe|par|me|mein)\b.{1,60}\b(?:chalao|chala\s*do|play|search|dhundho|dhoondo|dikhao|lagao|dekho)\b|यूट्यूब\s*(?:खोलो|खोल|चलाओ)/iu
+
+export function hasExplicitOpenYouTubeIntent(input: string): boolean {
+  const clean = stripSurroundingQuotes(input)
+  if (!clean) return false
+  return EXPLICIT_YOUTUBE_OPEN_PATTERN.test(clean)
+}
+
 const ACTION_BLOCK_REGEX = /<<ACTION>>([\s\S]*?)<<END>>/gi
 const STRAY_ACTION_TAIL_REGEX = /<<ACTION>>[\s\S]*$/i
 const STRAY_MARKERS_REGEX = /<<\s*(?:ACTION|END)\s*>>/gi
@@ -41,7 +75,12 @@ function validateActionPayload(raw: unknown): UltronAction | null {
     const safeUrl = isSafeHttpUrl(record.url)
     if (!safeUrl) return null
 
-    let label = typeof record.label === 'string' && record.label.trim() ? record.label.trim() : ''
+    let label =
+      typeof record.label === 'string' && record.label.trim()
+        ? stripSurroundingQuotes(record.label)
+        : ''
+    // Clean accidental ": kholo" / ": open" suffixes if emitted by the model
+    label = label.replace(/:\s*(?:kholo|khol\s*do|open(?:\s*karo)?|launch|chalao)\s*$/i, '').trim()
     if (!label) {
       try {
         label = new URL(safeUrl).hostname.replace(/^www\./, '')
@@ -240,14 +279,37 @@ function validateActionPayload(raw: unknown): UltronAction | null {
   return null
 }
 
-/**
- * Normalizes known bare URLs when the user's original transcript specifically requested a search/play.
- */
-function refineActionWithUserIntent(action: UltronAction, userPrompt: string): UltronAction {
-  if (action.type !== 'open_url') return action
+function isYouTubeUrl(urlString: string): boolean {
+  try {
+    const host = new URL(urlString).hostname.toLowerCase()
+    return host === 'youtube.com' || host === 'www.youtube.com' || host === 'm.youtube.com' || host === 'youtu.be'
+  } catch {
+    return false
+  }
+}
 
-  const cleanPrompt = userPrompt.trim()
+/**
+ * Normalizes known bare URLs when the user's original transcript specifically requested a search/play,
+ * and blocks spurious YouTube open/search actions on CREATOR content-creation prompts.
+ */
+function refineActionWithUserIntent(action: UltronAction, userPrompt: string): UltronAction | null {
+  const cleanPrompt = stripSurroundingQuotes(userPrompt)
+    .replace(/[?.!।,]+$/g, '')
+    .trim()
   const lower = cleanPrompt.toLowerCase()
+
+  // Never attach Open YouTube / youtube_search on content-creation prompts unless user explicitly asked to open/play YouTube
+  const isYoutubeAction =
+    action.type === 'youtube_search' || (action.type === 'open_url' && isYouTubeUrl(action.url))
+  if (
+    isYoutubeAction &&
+    isCreatorContentPrompt(cleanPrompt) &&
+    !hasExplicitOpenYouTubeIntent(cleanPrompt)
+  ) {
+    return null
+  }
+
+  if (action.type !== 'open_url') return action
 
   try {
     const urlObj = new URL(action.url)
@@ -261,12 +323,22 @@ function refineActionWithUserIntent(action: UltronAction, userPrompt: string): U
 
     if (isBareYoutube) {
       const ytMatch =
-        cleanPrompt.match(/youtube\s+(?:pe|par|on|me)?\s*(.+?)\s*(?:chalao|play|search|lagao|dikhao|chala\s*do)?$/i) ||
+        cleanPrompt.match(
+          /\byoutube\s+(?:pe|par|on|me|mein)\s+(.+?)(?:\s+(?:chalao|play|search(?:\s*karo)?|lagao|dikhao|chala\s*do|kholo))?$/i,
+        ) ||
+        cleanPrompt.match(
+          /\byoutube\s+(.+?)\s+(?:chalao|play|search(?:\s*karo)?|lagao|dikhao|chala\s*do)$/i,
+        ) ||
         cleanPrompt.match(/(?:play|search)\s+(.+?)\s+(?:on|in)\s+youtube/i)
-      const query = ytMatch?.[1]?.trim()
-      if (query && !/^(open|kholo|khol\s*do)$/i.test(query)) {
+      const query = ytMatch?.[1] ? stripSurroundingQuotes(ytMatch[1]) : ''
+      if (
+        query &&
+        !/^(?:open|kholo|khol\s*do|open\s*karo|launch|visit|app|website|site|tab|page|browser)$/i.test(
+          query,
+        )
+      ) {
         return {
-          type: 'open_url',
+          ...action,
           url: `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`,
           label: `YouTube: ${query.slice(0, 32)}`,
         }
@@ -280,12 +352,24 @@ function refineActionWithUserIntent(action: UltronAction, userPrompt: string): U
 
     if (isBareGoogle) {
       const gMatch =
-        cleanPrompt.match(/google\s+(?:pe|par|on)?\s*(.+?)\s*(?:search\s*karo|search|dhoondo|find|kholo)?$/i) ||
-        cleanPrompt.match(/(?:search|google)\s+(.+?)$/i)
-      const query = gMatch?.[1]?.replace(/\s*(?:on|pe|par)\s*google$/i, '').trim()
-      if (query && !/^(open|kholo|khol\s*do)$/i.test(query)) {
+        cleanPrompt.match(
+          /\bgoogle\s+(?:pe|par|on|me|mein)\s+(.+?)(?:\s+(?:search(?:\s*karo)?|dhoondo|dhundho|find|kholo))?$/i,
+        ) ||
+        cleanPrompt.match(
+          /\bgoogle\s+(.+?)\s+(?:search(?:\s*karo)?|dhoondo|dhundho|find)$/i,
+        ) ||
+        cleanPrompt.match(/(?:search)\s+(.+?)$/i)
+      const query = gMatch?.[1]
+        ? stripSurroundingQuotes(gMatch[1].replace(/\s*(?:on|pe|par)\s*google$/i, ''))
+        : ''
+      if (
+        query &&
+        !/^(?:open|kholo|khol\s*do|open\s*karo|launch|visit|app|website|site|tab|page|browser)$/i.test(
+          query,
+        )
+      ) {
         return {
-          type: 'open_url',
+          ...action,
           url: `https://www.google.com/search?q=${encodeURIComponent(query)}`,
           label: `Google: ${query.slice(0, 32)}`,
         }
@@ -294,7 +378,7 @@ function refineActionWithUserIntent(action: UltronAction, userPrompt: string): U
 
     if (lower.includes('chatgpt') && urlObj.hostname.includes('openai.com')) {
       return {
-        type: 'open_url',
+        ...action,
         url: 'https://chatgpt.com',
         label: 'ChatGPT',
       }

@@ -1,6 +1,41 @@
 export type AssistantState = 'IDLE' | 'LISTENING' | 'THINKING' | 'SPEAKING'
 
-export type AgentRole = 'OPERATOR' | 'CREATOR' | 'RESEARCHER' | 'GENERAL'
+export type AgentRole =
+  | 'GENERAL'
+  | 'ARCHITECT'
+  | 'BUILDER'
+  | 'RESEARCHER'
+  | 'TRADER'
+  | 'CREATOR'
+  | 'OPERATOR'
+  | 'MARKETER'
+  | 'SALES'
+  | 'MEMORY'
+  | 'CRITIC'
+  | 'EVOLVER'
+  | 'GUARDIAN'
+
+export type VaultProvider =
+  | 'gemini'
+  | 'groq'
+  | 'openrouter'
+  | 'anthropic'
+  | 'deepseek'
+  | 'custom'
+
+export interface ApiKeyVaultEntry {
+  id: string
+  label: string
+  provider: VaultProvider
+  apiKey: string
+  baseUrl?: string
+  defaultModel?: string
+}
+
+export interface AgentBrainAssignment {
+  vaultEntryId: string
+  model?: string
+}
 
 export type LanguageMode = 'hinglish' | 'english' | 'hindi'
 
@@ -18,6 +53,8 @@ export interface UltronSettings {
   wakeWordEnabled: boolean
   voiceLockEnabled: boolean
   soundEffectsEnabled: boolean
+  apiKeyVault: ApiKeyVaultEntry[]
+  agentBrains: Partial<Record<AgentRole, AgentBrainAssignment>>
 }
 
 export interface UltronNote {

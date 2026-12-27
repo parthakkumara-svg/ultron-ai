@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import {
   Calendar,
+  Cpu,
   Database,
   Eye,
   EyeOff,
@@ -21,6 +22,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react'
+import { AgentBrainsSettings } from './AgentBrainsSettings'
 import { LANGUAGE_LABELS } from '../constants/defaults'
 import type { WakeStatus } from '../hooks/useUltronEngine'
 import type { VoiceLockLastMatch, VoiceLockStatus } from '../services/voiceLock'
@@ -66,6 +68,7 @@ type SettingsTabId =
   | 'voice-speech'
   | 'google-workspace'
   | 'voiceprint-lock'
+  | 'agent-brains'
   | 'system-prompt'
   | 'memory'
 
@@ -130,6 +133,14 @@ const NAV_GROUPS: Array<{ label: string; items: NavItem[] }> = [
     label: 'INTELLIGENCE',
     items: [
       {
+        id: 'agent-brains',
+        label: 'Agent Brains',
+        category: 'INTELLIGENCE',
+        title: 'BYOK Vault & 12-Agent Router',
+        description: 'Store multiple provider keys and assign dedicated brains to Master ULTRON and all 12 blueprint agents.',
+        icon: Cpu,
+      },
+      {
         id: 'system-prompt',
         label: 'System Prompt',
         category: 'INTELLIGENCE',
@@ -191,6 +202,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   const hasGeminiKey = settings.geminiApiKey.trim().length > 0
   const hasElevenKey = settings.elevenLabsApiKey.trim().length > 0
   const hasGroqKey = settings.groqApiKey.trim().length > 0
+  const vaultCount = settings.apiKeyVault?.length ?? 0
 
   const handleClearClick = () => {
     if (!confirmClear) {
@@ -227,6 +239,13 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
           }`}
           aria-hidden="true"
         />
+      )
+    }
+    if (tabId === 'agent-brains' && vaultCount > 0) {
+      return (
+        <span className="ml-auto rounded-full border border-white/10 bg-white/[0.06] px-1.5 py-0.5 font-mono text-[9px] text-white/60">
+          {vaultCount}
+        </span>
       )
     }
     if (tabId === 'memory' && messageCount > 0) {
@@ -1025,6 +1044,11 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     </button>
                   </div>
                 </div>
+              )}
+
+              {/* INTELLIGENCE → Agent Brains (BYOK Vault & 12-Agent Router) */}
+              {activeTab === 'agent-brains' && (
+                <AgentBrainsSettings settings={settings} onUpdate={onUpdate} />
               )}
 
               {/* INTELLIGENCE → System Prompt */}

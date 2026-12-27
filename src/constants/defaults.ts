@@ -102,6 +102,8 @@ export const DEFAULT_SETTINGS: UltronSettings = {
   wakeWordEnabled: false,
   voiceLockEnabled: false,
   soundEffectsEnabled: true,
+  apiKeyVault: [],
+  agentBrains: {},
 }
 
 export const LANGUAGE_LABELS: Record<LanguageMode, { title: string; subtitle: string; speechLang: string }> = {

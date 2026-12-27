@@ -1,3 +1,4 @@
+import { VALID_AGENT_ROLE_SET } from '../constants/agents'
 import { createClient, type RealtimeChannel, type SupabaseClient } from '@supabase/supabase-js'
 import { MAX_STORED_MESSAGES } from '../constants/defaults'
 import { compareMessagesChronologically } from './storage'
@@ -48,11 +49,9 @@ function getClient(): SupabaseClient | null {
   return supabaseClient
 }
 
-const VALID_AGENT_ROLES = new Set<AgentRole>(['OPERATOR', 'CREATOR', 'RESEARCHER', 'GENERAL'])
-
 function encodeModelWithRole(msg: ChatMessage): string | null {
   const model = msg.modelUsed?.trim() || ''
-  if (msg.agentRole && VALID_AGENT_ROLES.has(msg.agentRole)) {
+  if (msg.agentRole && VALID_AGENT_ROLE_SET.has(msg.agentRole)) {
     return `${msg.agentRole}|${model}`
   }
   return model || null
@@ -67,7 +66,7 @@ function decodeModelWithRole(raw: string | null | undefined): {
   const pipeIdx = trimmed.indexOf('|')
   if (pipeIdx > 0) {
     const maybeRole = trimmed.slice(0, pipeIdx).toUpperCase() as AgentRole
-    if (VALID_AGENT_ROLES.has(maybeRole)) {
+    if (VALID_AGENT_ROLE_SET.has(maybeRole)) {
       const model = trimmed.slice(pipeIdx + 1).trim()
       return {
         agentRole: maybeRole,

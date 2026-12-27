@@ -14,6 +14,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react'
+import { getAgentBadgeClass } from '../constants/agents'
 import { CreatorDraftCard } from './CreatorDraftCard'
 import {
   buildCreatorSpokenSummary,
@@ -548,15 +549,7 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
                             <>
                               {msg.agentRole && (
                                 <span
-                                  className={`rounded border px-1.5 py-[1px] font-mono text-[8px] font-semibold tracking-[0.12em] uppercase ${
-                                    msg.agentRole === 'OPERATOR'
-                                      ? 'border-sky-400/35 bg-sky-500/15 text-sky-200'
-                                      : msg.agentRole === 'CREATOR'
-                                        ? 'border-fuchsia-400/35 bg-fuchsia-500/15 text-fuchsia-200'
-                                        : msg.agentRole === 'RESEARCHER'
-                                          ? 'border-emerald-400/35 bg-emerald-500/15 text-emerald-200'
-                                          : 'border-crimson/35 bg-crimson/15 text-rose-200'
-                                  }`}
+                                  className={`rounded border px-1.5 py-[1px] font-mono text-[8px] font-semibold tracking-[0.12em] uppercase ${getAgentBadgeClass(msg.agentRole)}`}
                                 >
                                   {msg.agentRole}
                                 </span>
@@ -564,6 +557,12 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
                               {(() => {
                                 const rawModel = msg.modelUsed?.trim() ?? ''
                                 const isGroq = rawModel.startsWith('groq')
+                                const isCustomVault =
+                                  !isGroq &&
+                                  (rawModel.startsWith('openrouter ·') ||
+                                    rawModel.startsWith('anthropic ·') ||
+                                    rawModel.startsWith('deepseek ·') ||
+                                    rawModel.startsWith('custom ·'))
                                 const displayModel = rawModel.startsWith('groq · ')
                                   ? rawModel
                                   : rawModel.startsWith('groq-')
@@ -578,10 +577,12 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
                                         className={
                                           isGroq
                                             ? 'rounded border border-amber-400/35 bg-amber-500/12 px-1.5 py-[1px] text-amber-200/95'
-                                            : undefined
+                                            : isCustomVault
+                                              ? 'rounded border border-cyan-400/35 bg-cyan-500/12 px-1.5 py-[1px] text-cyan-200/95'
+                                              : undefined
                                         }
                                       >
-                                        {isGroq ? displayModel : `· ${displayModel}`}
+                                        {isGroq || isCustomVault ? displayModel : `· ${displayModel}`}
                                       </span>
                                     )}
                                   </span>

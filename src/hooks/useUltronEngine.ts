@@ -1296,7 +1296,7 @@ export function useUltronEngine() {
         } else if (decision === 'cancel') {
           const cancelReply = 'Cancel कर दिया boss। कोई action execute नहीं किया।'
           const baseTs = Date.now()
-          setActiveAgent('OPERATOR')
+          setActiveAgent('GUARDIAN')
           appendMessages([
             {
               id: makeId('msg-u'),
@@ -1310,7 +1310,7 @@ export function useUltronEngine() {
               text: cancelReply,
               timestamp: baseTs + 1,
               modelUsed: 'guardian',
-              agentRole: 'OPERATOR',
+              agentRole: 'GUARDIAN',
             },
           ])
           notifyComplete({
@@ -1318,7 +1318,7 @@ export function useUltronEngine() {
             reply: cancelReply,
             speechText: cancelReply,
             modelUsed: 'guardian',
-            agentRole: 'OPERATOR',
+            agentRole: 'GUARDIAN',
           })
           try {
             if (!skipTts) {
@@ -1346,7 +1346,7 @@ export function useUltronEngine() {
         if (guardianHit?.requiresConfirmation) {
           pendingGuardianPromptRef.current = prompt
           const baseTs = Date.now()
-          setActiveAgent('OPERATOR')
+          setActiveAgent('GUARDIAN')
           console.info(`[ULTRON Guardian] Confirmation required (${guardianHit.reason}): "${prompt}"`)
           appendMessages([
             {
@@ -1361,7 +1361,7 @@ export function useUltronEngine() {
               text: guardianHit.promptText,
               timestamp: baseTs + 1,
               modelUsed: 'guardian',
-              agentRole: 'OPERATOR',
+              agentRole: 'GUARDIAN',
             },
           ])
           notifyComplete({
@@ -1369,7 +1369,7 @@ export function useUltronEngine() {
             reply: guardianHit.promptText,
             speechText: guardianHit.promptText,
             modelUsed: 'guardian',
-            agentRole: 'OPERATOR',
+            agentRole: 'GUARDIAN',
             guardianPending: true,
           })
           try {
@@ -1628,6 +1628,13 @@ export function useUltronEngine() {
             kind: 'info',
             title: 'Groq Fallback Active',
             message: `${result.fallbackReason || 'Gemini busy'} — answered via ${result.modelUsed}.`,
+            durationMs: 4600,
+          })
+        } else if (result.fallbackFromVault) {
+          pushToast({
+            kind: 'info',
+            title: 'Default Pipeline Active',
+            message: `${result.fallbackReason || 'Assigned Vault brain unavailable'} — answered via ${result.modelUsed}.`,
             durationMs: 4600,
           })
         } else if (result.provider === 'gemini' && result.modelUsed !== GEMINI_MODELS[0]) {

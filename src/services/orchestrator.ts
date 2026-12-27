@@ -1,68 +1,93 @@
+import { AGENT_REGISTRY } from '../constants/agents'
+import { LANGUAGE_DIRECTIVES, TONE_DIRECTIVES } from '../constants/defaults'
 import {
   hasExplicitOpenYouTubeIntent,
   isCreatorContentPrompt,
   stripSurroundingQuotes,
 } from './actionParser'
-import { LANGUAGE_DIRECTIVES, TONE_DIRECTIVES } from '../constants/defaults'
-import { CREATOR_STUDIO_DIRECTIVE } from './creatorStudio'
 import { GeminiError, generateUltronReply, type GeminiRequestOptions, type GeminiRetryHandler } from './gemini'
 import { generateGroqReply, GROQ_SMART_MODEL, resolveGroqApiKey } from './groq'
-import type { AgentRole, ChatMessage, UltronSettings } from '../types/ultron'
+import { callVaultProvider, resolveVaultModel, VaultProviderError } from './providerRouter'
+import type { AgentRole, ChatMessage, UltronSettings, VaultProvider } from '../types/ultron'
 
-export interface AgentRoleMeta {
-  role: AgentRole
-  label: string
-  directive: string
-}
-
-export const AGENT_ROLE_META: Record<AgentRole, AgentRoleMeta> = {
-  OPERATOR: {
-    role: 'OPERATOR',
-    label: 'OPERATOR',
-    directive:
-      'Active agent role: OPERATOR — focused on executing browser/site opens, Gmail/inbox checks, Calendar, YouTube stats, timers, and Notes actions crisply and reliably. Keep spoken confirmations short and action-first.',
-  },
-  CREATOR: {
-    role: 'CREATOR',
-    label: 'CREATOR',
-    directive: CREATOR_STUDIO_DIRECTIVE,
-  },
-  RESEARCHER: {
-    role: 'RESEARCHER',
-    label: 'RESEARCHER',
-    directive:
-      'Active agent role: RESEARCHER — sharp technical & debugging specialist. Explain concepts, trace bugs, and answer engineering questions accurately and concisely in clear Hinglish/English (Devanagari for Hindi words, English script for code/tech terms).',
-  },
-  GENERAL: {
-    role: 'GENERAL',
-    label: 'GENERAL',
-    directive:
-      'Active agent role: GENERAL — friendly, sharp conversational assistant for greetings, banter, and quick follow-ups.',
-  },
-}
+export const AGENT_ROLE_META = AGENT_REGISTRY
 
 const OPERATOR_PATTERN =
   /(?:^\s*(?:(?:hey\s+ultron|ultron|please|pls|bhai|zara)\s+)?launch\b)|\b(?:open|kholo|khol\s*do|launch\s+karo|visit|go\s+to|goto|chalao|timer|pomodoro|countdown|alarm|gmail|email|emails|mail|inbox|unread|calendar|events?|schedule|meeting|note\s+likho|notes?|todo|reminder|bookmark|browser|chrome|edge|firefox|brave|youtube\s+pe|amazon\s+pe|flipkart\s+pe|stats|subscribers?)\b|\bgoogle\s+(?:pe|par|me|mein)\b.{0,48}\b(?:kholo|khol\s*do|open(?:\s*karo)?)\b|खोलो|खोल|चलाओ|ईमेल|मेल|कैलेंडर|टाइमर|नोट/iu
 
+const GUARDIAN_QUERY_PATTERN =
+  /\b(?:security\s+(?:audit|check|review)|privacy\s+(?:risk|check|policy)|is\s+(?:this|it)\s+safe|vulnerability|phishing|scam\s+check|api\s+key\s+leak|encrypt|permission\s+risk)\b|सुरक्षा|सेफ्टी|प्राइवेसी/iu
+
+const MEMORY_QUERY_PATTERN =
+  /\b(?:remember\s+that|what\s+did\s+we\s+(?:talk|discuss)|previous\s+(?:chat|conversation)|summarize\s+(?:our\s+)?(?:chat|memory)|recall|pending\s+notes|my\s+notes|notes?\s+list|yaad\s+rakh(?:na|o)|pichli\s+baat)\b|याद\s+रख|पिछली\s+बात/iu
+
 const RESEARCHER_PATTERN =
-  /\b(?:debug|error|exception|traceback|stack\s*trace|bug|fix\s+(?:this|the|my)?\s*code|compile|syntax|algorithm|complexity|big\s*o|architecture|explain|how\s+(?:does|do|to|can)|why\s+(?:does|is|did|are)|difference\s+between|compare|vs\b|react|typescript|javascript|python|rust|golang|java|c\+\+|sql|database|supabase|api|rest|graphql|docker|git|vercel|llm|transformer|neural|quantum|physics|math|kaise\s+(?:kaam|hota|kare|banta)|kya\s+hota\s+hai|samjhao|code\s+(?:batao|likho|explain)|latest|news|headlines?|trending|price|rate|cost|kitna|kitne|current|currently|score|live\s+(?:score|news|update|match)|winner|who\s+won|who\s+is|what\s+happened|when\s+is|when\s+did|where\s+is|capital\s+of|released?|release\s+date|launch(?:ed|\s+date)?|stock|nifty|sensex|bitcoin|btc|eth|crypto|gold\s+price|silver\s+price|weather|mausam|temperature|forecast|kya\s+chal\s+raha|search\s+karo|search\s+kar\s*do|search|dhundho|dhoondo|look\s*up|lookup|web\s+search|find\s+out|aaj\s+(?:ki|ke|ka)\s+(?:news|khabar|weather|mausam|score|price|rate|gold|match|update|latest))\b|समझाओ|कैसे\s+काम|कोड|बग|एरर|ताज़ा|ताजा|खबर|न्यूज़|न्यूज|कीमत|भाव|ट्रेंडिंग|क्या\s+चल\s+रहा|स्कोर|मौसम/iu
+  /\b(?:latest|news|headlines?|trending|price|rate|cost|kitna|kitne|current|currently|score|live\s+(?:score|news|update|match)|winner|who\s+won|who\s+is|what\s+happened|when\s+is|when\s+did|where\s+is|capital\s+of|released?|release\s+date|launch(?:ed|\s+date)?|weather|mausam|temperature|forecast|kya\s+chal\s+raha|search\s+karo|search\s+kar\s*do|search|dhundho|dhoondo|look\s*up|lookup|web\s+search|find\s+out|aaj\s+(?:ki|ke|ka)\s+(?:news|khabar|weather|mausam|score|price|rate|gold|match|update|latest))\b|ताज़ा|ताजा|खबर|न्यूज़|न्यूज|कीमत|भाव|ट्रेंडिंग|क्या\s+चल\s+रहा|स्कोर|मौसम/iu
+
+const TRADER_PATTERN =
+  /\b(?:trading\s+(?:strategy|plan|setup)|chart\s+analysis|technical\s+analysis|fundamental\s+analysis|rsi|macd|moving\s+average|candlestick|support\s+and\s+resistance|stop\s*loss|risk\s*reward|portfolio|swing\s+trade|intraday|options\s+chain|futures|breakout|bearish|bullish|nifty\s+analysis|bank\s*nifty|sensex\s+analysis|crypto\s+analysis|invest(?:ment|ing)\s+strategy|dividend|p\/e\s+ratio)\b|ट्रेडिंग|पोर्टफोलियो|चार्ट/iu
+
+const ARCHITECT_PATTERN =
+  /\b(?:architect(?:ure)?|system\s+design|blueprint|roadmap|project\s+plan|database\s+schema|schema\s+design|tech\s+stack|folder\s+structure|scaling\s+plan|sprint\s+plan|milestone|design\s+doc|high[\s-]level\s+design|plan\s+(?:out|my|this|the|a)\s+(?:app|project|system|feature))\b|आर्किटेक्चर|रोडमैप|ब्लूप्रिंट|प्लान\s+बनाओ/iu
+
+const BUILDER_PATTERN =
+  /\b(?:debug|error|exception|traceback|stack\s*trace|bug|fix\s+(?:this|the|my)?\s*code|compile|syntax|refactor|implement|write\s+(?:a\s+)?(?:function|component|script|api|code|test|sql|query)|build\s+(?:a\s+)?(?:component|feature|endpoint|app|page|hook|script)|algorithm|complexity|big\s*o|react|typescript|javascript|python|rust|golang|java|c\+\+|sql|database|supabase|api|rest|graphql|docker|git|vercel|code\s+(?:batao|likho|explain)|kaise\s+(?:kaam|hota|kare|banta)|kya\s+hota\s+hai|samjhao|explain|difference\s+between|compare|vs\b|how\s+(?:does|do|to|can)|why\s+(?:does|is|did|are)|llm|transformer|neural|quantum|physics|math)\b|समझाओ|कैसे\s+काम|कोड|बग|एरर/iu
+
+const MARKETER_PATTERN =
+  /\b(?:marketing|campaign|ad\s+copy|ads?\s+strategy|funnel|landing\s+page\s+copy|seo\s+(?:strategy|plan|audit)|growth\s+hack|brand\s+positioning|target\s+audience|gtm|go[\s-]to[\s-]market|newsletter\s+strategy|conversion\s+rate|social\s+media\s+strategy|influencer\s+campaign)\b|मार्केटिंग|कैंपेन|ग्रोथ/iu
+
+const SALES_PATTERN =
+  /\b(?:cold\s+email|cold\s+dm|sales\s+pitch|pitch\s+deck|lead\s+gen(?:eration)?|outreach|prospect(?:ing)?|follow[\s-]up\s+(?:email|message|dm)|objection\s+handl|pricing\s+proposal|client\s+proposal|close\s+(?:the\s+)?deal|discovery\s+call|crm\s+note|b2b\s+sales)\b|सेल्स|पिच|आउटरीच|लीड्स/iu
+
+const CRITIC_PATTERN =
+  /\b(?:critique|review\s+(?:this|my|the)|audit\s+(?:this|my|the)|roast\s+(?:this|my)|find\s+(?:flaws|bugs|issues|gaps)|pros\s+and\s+cons|weaknesses|sanity\s+check|rate\s+(?:this|my)|evaluate\s+(?:this|my)|feedback\s+on|quality\s+check)\b|रिव्यू|कमियाँ|फीडबैक/iu
+
+const EVOLVER_PATTERN =
+  /\b(?:optimize\s+(?:this|my|the)?\s*(?:workflow|process|prompt|system)|automate|workflow\s+upgrade|improve\s+(?:this|my|the)?\s*(?:workflow|prompt|process|routine|setup)|upgrade\s+(?:this|my|the)?\s*(?:workflow|system|prompt)|make\s+(?:this|it)\s+(?:faster|better|smarter)|iterate\s+on|level\s+up)\b|ऑटोमेट|अपग्रेड|बेहतर\s+बनाओ/iu
 
 /**
- * Lightweight Phase 1 Orchestrator classifier.
- * Classifies every user request into OPERATOR, CREATOR, RESEARCHER, or GENERAL.
+ * Classifies every user request into Master ULTRON (GENERAL) or one of the 12 blueprint agents.
+ * Strictly preserves Phase 2 CREATOR, Phase 3 RESEARCHER, and OPERATOR routing priorities.
  */
 export function classifyAgentRole(rawInput: string, hasLocalOperatorMatch = false): AgentRole {
   const text = stripSurroundingQuotes(rawInput)
   if (!text) return 'GENERAL'
 
-  // Content-creation queries mentioning "video", "short", or "YouTube" MUST route to CREATOR
-  // unless the user explicitly commanded to open/play YouTube.
+  // 1. CREATOR priority (Phase 2 YouTube Creator Studio) unless explicitly opening/playing YouTube
   if (isCreatorContentPrompt(text) && !hasExplicitOpenYouTubeIntent(text)) {
     return 'CREATOR'
   }
+  // 2. SALES outreach priority so "write a cold email / sales pitch" isn't hijacked as Gmail check
+  if (
+    !hasLocalOperatorMatch &&
+    SALES_PATTERN.test(text) &&
+    !/\b(?:unread|inbox|check\s+(?:my\s+)?emails?|kal\s+ke|cal\s+ka|aaj\s+ka|open|kholo)\b/iu.test(text)
+  ) {
+    return 'SALES'
+  }
+  // 3. MEMORY recall priority so "summarize previous chat / recall pending notes" routes to MEMORY
+  if (
+    !hasLocalOperatorMatch &&
+    MEMORY_QUERY_PATTERN.test(text) &&
+    !/\b(?:note\s+likho|add\s+(?:a\s+)?note|delete|remove|clear|mark\s+.*done|open|kholo)\b/iu.test(text)
+  ) {
+    return 'MEMORY'
+  }
+  // 4. OPERATOR priority (local site openers, Workspace APIs, timers, notes mutations)
   if (hasLocalOperatorMatch) return 'OPERATOR'
   if (OPERATOR_PATTERN.test(text)) return 'OPERATOR'
+  // 5. Blueprint safety queries
+  if (GUARDIAN_QUERY_PATTERN.test(text)) return 'GUARDIAN'
+  // 5. RESEARCHER priority (Phase 3 live web search & summarization)
   if (RESEARCHER_PATTERN.test(text)) return 'RESEARCHER'
+  // 6. Remaining specialist blueprint agents
+  if (TRADER_PATTERN.test(text)) return 'TRADER'
+  if (MARKETER_PATTERN.test(text)) return 'MARKETER'
+  if (CRITIC_PATTERN.test(text)) return 'CRITIC'
+  if (EVOLVER_PATTERN.test(text)) return 'EVOLVER'
+  if (ARCHITECT_PATTERN.test(text)) return 'ARCHITECT'
+  if (BUILDER_PATTERN.test(text)) return 'BUILDER'
+
   return 'GENERAL'
 }
 
@@ -131,18 +156,28 @@ export interface OrchestratedReplyResult {
   rawText: string
   modelUsed: string
   agentRole: AgentRole
-  provider: 'gemini' | 'groq'
+  provider: VaultProvider | 'gemini' | 'groq'
   fallbackFromGemini?: boolean
+  fallbackFromVault?: boolean
   fallbackReason?: string
+  usedVaultBrain?: boolean
 }
 
-const FAST_GROQ_FAILOVER_ROLES = new Set<AgentRole>(['CREATOR', 'RESEARCHER', 'GENERAL'])
+const FAST_GROQ_FAILOVER_ROLES = new Set<AgentRole>([
+  'CREATOR',
+  'RESEARCHER',
+  'GENERAL',
+  'ARCHITECT',
+  'BUILDER',
+  'TRADER',
+  'MARKETER',
+  'SALES',
+  'MEMORY',
+  'CRITIC',
+  'EVOLVER',
+  'GUARDIAN',
+])
 
-/**
- * When Groq is configured for CREATOR/RESEARCHER/GENERAL, cap Gemini to the primary model
- * (plus at most 1 fast fallback on 429/503, and 0 extra models on 408 timeout) and skip
- * cold /models discovery so failover to Groq feels snappy instead of stalling for 30–60s.
- */
 const GROQ_FAST_FAILOVER_GEMINI_OPTIONS: GeminiRequestOptions = {
   timeoutMs: 8500,
   maxFallbackModels: 1,
@@ -169,7 +204,7 @@ function buildCombinedSystemPrompt(
   role: AgentRole,
   extraContext?: string,
 ): string {
-  const meta = AGENT_ROLE_META[role]
+  const meta = AGENT_REGISTRY[role] ?? AGENT_REGISTRY.GENERAL
   const sections = [
     settings.systemPrompt.trim(),
     LANGUAGE_DIRECTIVES[settings.languageMode],
@@ -183,11 +218,12 @@ function buildCombinedSystemPrompt(
 }
 
 /**
- * Multi-engine Phase 1 Orchestrator:
- * - GENERAL / quick chat: prefers ultra-fast Groq when GROQ_API_KEY is available, else Gemini.
- * - CREATOR / RESEARCHER: prefers Gemini (primary + max 1 fast retry on 429/503, instant exit on 408),
- *   and automatically fails over to Groq (llama-3.3-70b-versatile) when GROQ_API_KEY is set.
- * - OPERATOR: prefers Gemini (with Flash fallbacks) for tool-calling actions, with Groq safety net.
+ * Unified Multi-Engine 12-Agent Request Router:
+ * 1. If the active agent role has a BYOK Vault key assigned in Settings → Agent Brains,
+ *    route there first using the selected provider & model (Gemini, Groq, OpenRouter,
+ *    Anthropic/Claude, DeepSeek, or Custom OpenAI-Compatible endpoint).
+ * 2. If unassigned, missing key, or the Vault call returns 408/429/503/error,
+ *    automatically fall back to the default Gemini → Groq pipeline so Ultron never stalls.
  */
 export async function generateOrchestratedReply(
   userPrompt: string,
@@ -200,20 +236,72 @@ export async function generateOrchestratedReply(
 ): Promise<OrchestratedReplyResult> {
   const groqKey = resolveGroqApiKey(settings)
   const hasGeminiKey = settings.geminiApiKey.trim().length > 0
+  const meta = AGENT_REGISTRY[role] ?? AGENT_REGISTRY.GENERAL
   const roleDirective = extraContext?.trim()
-    ? `${AGENT_ROLE_META[role].directive}\n\n${extraContext.trim()}`
-    : AGENT_ROLE_META[role].directive
-  const fullSystemForGroq = buildCombinedSystemPrompt(settings, role, extraContext)
-  let groqAttempted = false
+    ? `${meta.directive}\n\n${extraContext.trim()}`
+    : meta.directive
+  const fullSystemForProvider = buildCombinedSystemPrompt(settings, role, extraContext)
 
-  // Fast lane: use Groq first for lightweight GENERAL turns (or when only Groq key is set)
+  let fallbackFromVault = false
+  let vaultFallbackReason: string | undefined
+
+  // Step 1: Check BYOK API Key Vault brain assignment for the active agent role
+  const assignment = settings.agentBrains?.[role]
+  if (assignment?.vaultEntryId) {
+    const vaultEntry = settings.apiKeyVault?.find((e) => e.id === assignment.vaultEntryId)
+    if (vaultEntry && vaultEntry.apiKey.trim().length > 0) {
+      const targetModel = resolveVaultModel(vaultEntry, assignment.model)
+      try {
+        console.info(
+          `[ULTRON Router] [${meta.label}] → Vault "${vaultEntry.label}" (${vaultEntry.provider} · ${targetModel || 'default'})`,
+        )
+        const vaultRes = await callVaultProvider(
+          vaultEntry,
+          assignment.model,
+          userPrompt,
+          history,
+          fullSystemForProvider,
+          role,
+          signal,
+        )
+        return {
+          rawText: vaultRes.rawText,
+          modelUsed: vaultRes.modelUsed,
+          agentRole: role,
+          provider: vaultRes.provider,
+          usedVaultBrain: true,
+        }
+      } catch (vaultErr) {
+        if (signal?.aborted) throw vaultErr
+        const status = vaultErr instanceof VaultProviderError ? vaultErr.status : undefined
+        const errMsg = vaultErr instanceof Error ? vaultErr.message : 'Vault provider error'
+        fallbackFromVault = true
+        vaultFallbackReason = status && status > 0 ? `HTTP ${status} (${vaultEntry.label})` : `${vaultEntry.label} unavailable`
+        console.warn(
+          `[ULTRON Router] Vault "${vaultEntry.label}" failed for [${role}] (${errMsg}) — falling back to default Gemini → Groq.`,
+        )
+        onRetry?.({
+          attempt: 1,
+          maxRetries: 1,
+          delayMs: 0,
+          reason: `${vaultFallbackReason} · Falling back to default Gemini → Groq`,
+          status,
+        })
+      }
+    } else {
+      console.warn(`[ULTRON Router] Assigned Vault entry missing or empty for [${role}] — using default Gemini → Groq.`)
+    }
+  }
+
+  // Step 2: Default pipeline (GENERAL fast Groq lane if configured, else Gemini → Groq failover)
+  let groqAttempted = false
   const preferGroqFirst = Boolean(groqKey) && (role === 'GENERAL' || !hasGeminiKey)
   if (preferGroqFirst) {
     groqAttempted = true
     const groqRes = await generateGroqReply(
       userPrompt,
       history,
-      fullSystemForGroq,
+      fullSystemForProvider,
       groqKey,
       role,
       signal,
@@ -223,6 +311,7 @@ export async function generateOrchestratedReply(
         ...groqRes,
         agentRole: role,
         provider: 'groq',
+        ...(fallbackFromVault ? { fallbackFromVault: true, fallbackReason: vaultFallbackReason } : {}),
       }
     }
     if (!hasGeminiKey) {
@@ -230,7 +319,6 @@ export async function generateOrchestratedReply(
     }
   }
 
-  // Primary heavy/tool-capable lane: Gemini (fast-bounded when Groq failover is available)
   const useFastGroqFailover = Boolean(groqKey) && !groqAttempted && FAST_GROQ_FAILOVER_ROLES.has(role)
   const geminiOptions = useFastGroqFailover ? GROQ_FAST_FAILOVER_GEMINI_OPTIONS : undefined
 
@@ -248,10 +336,9 @@ export async function generateOrchestratedReply(
       ...geminiRes,
       agentRole: role,
       provider: 'gemini',
+      ...(fallbackFromVault ? { fallbackFromVault: true, fallbackReason: vaultFallbackReason } : {}),
     }
   } catch (geminiErr) {
-    // Resilience fallback: if Gemini hits 408/429/503 (or other failure) and Groq is configured,
-    // seamlessly fail over to Groq (preferring llama-3.3-70b-versatile) without hard error toast.
     if (groqKey && !groqAttempted && !signal?.aborted) {
       const { reason, status } = getGeminiFallbackReason(geminiErr)
       console.warn(
@@ -269,7 +356,7 @@ export async function generateOrchestratedReply(
       const groqFallback = await generateGroqReply(
         userPrompt,
         history,
-        fullSystemForGroq,
+        fullSystemForProvider,
         groqKey,
         role,
         signal,
@@ -281,6 +368,7 @@ export async function generateOrchestratedReply(
           agentRole: role,
           provider: 'groq',
           fallbackFromGemini: true,
+          ...(fallbackFromVault ? { fallbackFromVault: true } : {}),
           fallbackReason: reason,
         }
       }

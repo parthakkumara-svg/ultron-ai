@@ -1,5 +1,76 @@
+import { VALID_AGENT_ROLE_SET } from '../constants/agents'
 import { DEFAULT_SETTINGS, MAX_STORED_MESSAGES, STORAGE_KEYS } from '../constants/defaults'
-import type { ChatMessage, GoogleAuthSession, UltronNote, UltronSettings } from '../types/ultron'
+import type {
+  AgentBrainAssignment,
+  AgentRole,
+  ApiKeyVaultEntry,
+  ChatMessage,
+  GoogleAuthSession,
+  UltronNote,
+  UltronSettings,
+  VaultProvider,
+} from '../types/ultron'
+
+const VALID_VAULT_PROVIDERS = new Set<VaultProvider>([
+  'gemini',
+  'groq',
+  'openrouter',
+  'anthropic',
+  'deepseek',
+  'custom',
+])
+
+function sanitizeVaultEntries(raw: unknown): ApiKeyVaultEntry[] {
+  if (!Array.isArray(raw)) return []
+  const output: ApiKeyVaultEntry[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const rec = item as Partial<ApiKeyVaultEntry>
+    if (
+      typeof rec.id !== 'string' ||
+      !rec.id.trim() ||
+      typeof rec.label !== 'string' ||
+      !rec.label.trim() ||
+      typeof rec.apiKey !== 'string' ||
+      typeof rec.provider !== 'string' ||
+      !VALID_VAULT_PROVIDERS.has(rec.provider as VaultProvider)
+    ) {
+      continue
+    }
+    output.push({
+      id: rec.id.trim(),
+      label: rec.label.trim().slice(0, 48),
+      provider: rec.provider as VaultProvider,
+      apiKey: rec.apiKey,
+      ...(typeof rec.baseUrl === 'string' && rec.baseUrl.trim()
+        ? { baseUrl: rec.baseUrl.trim() }
+        : {}),
+      ...(typeof rec.defaultModel === 'string' && rec.defaultModel.trim()
+        ? { defaultModel: rec.defaultModel.trim().slice(0, 96) }
+        : {}),
+    })
+  }
+  return output.slice(0, 40)
+}
+
+function sanitizeAgentBrains(raw: unknown): Partial<Record<AgentRole, AgentBrainAssignment>> {
+  if (!raw || typeof raw !== 'object') return {}
+  const record = raw as Record<string, unknown>
+  const output: Partial<Record<AgentRole, AgentBrainAssignment>> = {}
+  for (const [roleKey, val] of Object.entries(record)) {
+    if (!VALID_AGENT_ROLE_SET.has(roleKey as AgentRole)) continue
+    if (!val || typeof val !== 'object') continue
+    const assign = val as Partial<AgentBrainAssignment>
+    if (typeof assign.vaultEntryId !== 'string' || !assign.vaultEntryId.trim()) continue
+    output[roleKey as AgentRole] = {
+      vaultEntryId: assign.vaultEntryId.trim(),
+      ...(typeof assign.model === 'string' && assign.model.trim()
+        ? { model: assign.model.trim().slice(0, 96) }
+        : {}),
+    }
+  }
+  return output
+}
 
 function isValidLanguageMode(value: unknown): value is UltronSettings['languageMode'] {
   return value === 'hinglish' || value === 'english' || value === 'hindi'
@@ -43,6 +114,8 @@ export function loadSettings(): UltronSettings {
         typeof parsed.soundEffectsEnabled === 'boolean'
           ? parsed.soundEffectsEnabled
           : DEFAULT_SETTINGS.soundEffectsEnabled,
+      apiKeyVault: sanitizeVaultEntries(parsed.apiKeyVault),
+      agentBrains: sanitizeAgentBrains(parsed.agentBrains),
     }
   } catch {
     return { ...DEFAULT_SETTINGS }

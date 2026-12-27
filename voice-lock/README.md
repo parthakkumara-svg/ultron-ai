@@ -64,3 +64,44 @@ If the local server is closed/offline, ULTRON gracefully allows normal wake-word
 ## Note on HTTPS → localhost in Chrome
 
 Modern Chrome allows `https://ultron-ai-six-sigma.vercel.app` to reach `http://localhost:8765` (Private Network Access). This server includes the `Access-Control-Allow-Private-Network: true` response header automatically. If Chrome prompts for local network permission, click **Allow**.
+
+---
+
+## Standalone Floating Desktop Orb (`overlay.py` — No Browser Required)
+
+A frameless, translucent, always-on-top circular ULTRON orb anchored above the Windows 11 taskbar. Runs completely independently of `server.py`.
+
+### Setup (Windows PowerShell)
+
+```powershell
+cd voice-lock
+python -m venv venv
+.\venv\Scripts\Activate.ps1
+pip install -r requirements-orb.txt
+copy .env.example .env
+```
+
+Edit `voice-lock\.env` and add your keys:
+
+```env
+GEMINI_API_KEY=AIza...
+ELEVENLABS_API_KEY=sk_...
+ELEVENLABS_VOICE_ID=...
+```
+
+> If `ELEVENLABS_API_KEY` or `ELEVENLABS_VOICE_ID` is omitted (or out of quota), the orb falls back automatically to **Windows SAPI (`pyttsx3`)**.
+
+### Launch Silently (No Console Window)
+
+Double-click `start-orb.bat` or run:
+
+```powershell
+.\start-orb.bat
+```
+
+- **Click** the orb to start/stop listening or interrupt speaking.
+- **Say `"Jaago"`** (variants: `jaago`, `jago`, `jagu`, `jaagu`, `जागो`) for hands-free voice queries.
+- **Drag** the orb anywhere on screen (the subtitle pill follows right above it).
+- **Right-click** for: *Start/Stop Listening*, *Open Full Web Ultron*, *Toggle Always on Top*, and *Quit*.
+- Diagnostic logs are written safely to `voice-lock\overlay.log`.
+

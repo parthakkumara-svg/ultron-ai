@@ -28,5 +28,7 @@ voice-lock/venv/
 voice-lock/.venv/
 voice-lock/owner.npy
 voice-lock/*.tmp.npy
+voice-lock/.env
+voice-lock/overlay.log
 voice-lock/__pycache__/
 *.py[cod]

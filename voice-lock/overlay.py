@@ -818,7 +818,14 @@ class UltronWebPage(QWebEnginePage):
             href = url.toString()
             if href and href != "about:blank":
                 open_url_in_browser(href, preferred_browser=_consume_pending_browser_hint())
-            proxy_page.deleteLater()
+            try:
+                proxy_page.urlChanged.disconnect(_open_external)
+            except (RuntimeError, TypeError):
+                pass
+            try:
+                proxy_page.deleteLater()
+            except RuntimeError:
+                pass
 
         proxy_page.urlChanged.connect(_open_external)
         return proxy_page

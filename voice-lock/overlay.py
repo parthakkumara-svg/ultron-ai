@@ -113,22 +113,46 @@ CMD_NON_SPEAKING_DURATION = 0.35
 
 FOLLOW_UP_WINDOW_SEC = 7.0
 FOLLOW_UP_ECHO_GUARD_SEC = 0.22
+MIC_DEVICE_CHECK_INTERVAL_SEC = 3.5
 
-WAKE_WORD_VARIANTS = ("jaago", "jago", "jagu", "jaagu", "jaag", "jag", "जागो", "जाग")
+WAKE_WORD_VARIANTS = (
+    "jaago",
+    "jago",
+    "jagao",
+    "jaag",
+    "jag",
+    "jaagu",
+    "jagu",
+    "djago",
+    "ago",
+    "ja go",
+    "जागो",
+    "जगो",
+    "जाग",
+    "जगाओ",
+)
 WAKE_PATTERNS = [
+    # Distinctive multi-character Latin STT variants (longest first, case-insensitive partial matching)
     re.compile(
-        r"\b(?:hey|hay|hi|hello|ok|okay|yo|oye|are|arre|sun|suno|ultron)?\s*"
-        r"(?:jaago|jago|jagu|jaagu|jaag|jag)\b[,.!?\s]*",
+        r"(?:(?:hey|hay|hi|hello|ok|okay|yo|oye|are|arre|sun|suno|ultron)\s+)?"
+        r"(?:jaago|jago|jagao|jaagu|djago|ja\s+go|jaag)[,.!?\s]*",
         re.IGNORECASE,
     ),
+    # Short/prefix-ambiguous Latin STT mishearings with safe word boundaries (avoids "dragon", "chicago", "jaguar")
     re.compile(
-        r"(?:^|[\s,.;:!?।])(?:अरे\s+|ओये\s+|सुनो\s+|हे\s+)?(?:जागो|जाग)(?=$|[\s,.;:!?।])[,.!?।\s]*",
+        r"\b(?:(?:hey|hay|hi|hello|ok|okay|yo|oye|are|arre|sun|suno|ultron)\s+)?"
+        r"(?:jagu|jag|ago)\b[,.!?\s]*",
+        re.IGNORECASE,
+    ),
+    # Devanagari variants (Unicode-safe partial matching)
+    re.compile(
+        r"(?:अरे\s+|ओये\s+|सुनो\s+|हे\s+)?(?:जागो|जगो|जगाओ|जाग)[,.!?।\s]*",
         re.UNICODE,
     ),
 ]
 
 STOP_PATTERN = re.compile(
-    r"^(?:(?:hey|hay|ok|okay)\s+)?(?:jaago|jago|jagu|jaagu|jaag|jag|जागो|जाग|ultron)?[,.!\s]*"
+    r"^(?:(?:hey|hay|ok|okay)\s+)?(?:jaago|jago|jagao|jaagu|jagu|jaag|jag|djago|ago|ja\s+go|जागो|जगो|जगाओ|जाग|ultron)?[,.!\s]*"
     r"(?:stop|chup|quiet|ruko|ruk\s+jao|ruk\s+ja|bas|bass|so\s+jao|so\s+ja|bye|bye\s+bye|"
     r"good\s*bye|good\s*night|alvida|go\s+to\s+sleep|sleep|shut\s*up|be\s*quiet|"
     r"bas\s+karo|bass\s+karo|band\s+karo|chup\s+ho\s*jao|chup\s+karo|shant|"
@@ -136,6 +160,16 @@ STOP_PATTERN = re.compile(
     r"रुक\s+जाओ|रुक\s+जा|रुको|बस|सो\s+जाओ|सो\s+जा|बाय|अलविदा|चुप|शांत)[.!?।]*$",
     re.IGNORECASE | re.UNICODE,
 )
+
+
+def _console_log(message: str) -> None:
+    """Log to overlay.log and print live to stdout (safe under pythonw.exe)."""
+    logger.info(message)
+    if sys.stdout is not None:
+        try:
+            print(message, flush=True)
+        except Exception:
+            pass
 
 # ---------------------------------------------------------------------------
 # Detached Browser Launcher (Default: Google Chrome + Explicit Overrides)
@@ -348,6 +382,43 @@ _pyaudio_available: Optional[bool] = None
 _ambient_calibrated = False
 
 
+def get_default_input_device(
+    prefer_pyaudio: bool = True,
+) -> tuple[Optional[int], str, str]:
+    """Query the current OS default input microphone freshly (detects newly plugged/BT headsets)."""
+    if prefer_pyaudio:
+        pa = None
+        try:
+            import pyaudio
+
+            pa = pyaudio.PyAudio()
+            info = pa.get_default_input_device_info()
+            idx = info.get("index")
+            name = str(info.get("name") or "Default Input").strip()
+            return (int(idx) if idx is not None else None, name, "PyAudio")
+        except Exception:
+            pass
+        finally:
+            if pa is not None:
+                try:
+                    pa.terminate()
+                except Exception:
+                    pass
+
+    try:
+        import sounddevice as sd
+
+        info = sd.query_devices(kind="input")
+        if isinstance(info, dict):
+            idx = info.get("index")
+            name = str(info.get("name") or "Default Input").strip()
+            return (int(idx) if idx is not None else None, name, "sounddevice")
+    except Exception:
+        pass
+
+    return (None, "System Default", "unknown")
+
+
 def _record_audio_with_sounddevice(
     duration_sec: float = 5.0,
     silence_stop_sec: float = WAKE_PAUSE_THRESHOLD,
@@ -355,6 +426,7 @@ def _record_audio_with_sounddevice(
     stop_event: Optional[threading.Event] = None,
     rms_threshold: float = WAKE_SD_RMS_THRESHOLD,
     chunk_sec: float = WAKE_SD_CHUNK_SEC,
+    device_index: Optional[int] = None,
 ):
     """Fast-VAD fallback recorder using sounddevice when PyAudio is absent."""
     import numpy as np
@@ -369,12 +441,16 @@ def _record_audio_with_sounddevice(
     speech_started = False
     silence_chunks = 0
 
-    with sd.InputStream(
-        samplerate=sample_rate,
-        channels=1,
-        dtype="float32",
-        blocksize=chunk_samples,
-    ) as stream:
+    stream_kwargs = {
+        "samplerate": sample_rate,
+        "channels": 1,
+        "dtype": "float32",
+        "blocksize": chunk_samples,
+    }
+    if device_index is not None:
+        stream_kwargs["device"] = device_index
+
+    with sd.InputStream(**stream_kwargs) as stream:
         for _ in range(max_chunks):
             if stop_event and stop_event.is_set():
                 return None
@@ -406,6 +482,7 @@ def capture_utterance(
     stop_event: Optional[threading.Event] = None,
     silence_stop_sec: float = CMD_PAUSE_THRESHOLD,
     persistent_source=None,
+    device_index: Optional[int] = None,
 ):
     """Capture one utterance using a persistent PyAudio source if available, else sounddevice."""
     global _pyaudio_available, _ambient_calibrated
@@ -420,7 +497,7 @@ def capture_utterance(
 
     if _pyaudio_available is not False:
         try:
-            with sr.Microphone() as source:
+            with sr.Microphone(device_index=device_index) as source:
                 if not _ambient_calibrated:
                     recognizer.adjust_for_ambient_noise(source, duration=0.15)
                     _ambient_calibrated = True
@@ -440,6 +517,7 @@ def capture_utterance(
         duration_sec=phrase_time_limit,
         silence_stop_sec=silence_stop_sec,
         stop_event=stop_event,
+        device_index=device_index,
     )
 
 
@@ -1745,8 +1823,38 @@ class VoiceController(QObject):
             logger.info("WAKE ARMED — listening for Jaago...")
             self._busy_lock.release()
 
-    def _run_loop_with_source(self, sr, recognizer, source=None) -> None:
+    def _run_loop_with_source(
+        self,
+        sr,
+        recognizer,
+        source=None,
+        active_device_index: Optional[int] = None,
+        active_device_name: str = "System Default",
+    ) -> None:
         consecutive_errors = 0
+        last_device_check = time.monotonic()
+
+        def _maybe_switch_default_mic() -> bool:
+            nonlocal last_device_check
+            now = time.monotonic()
+            if (now - last_device_check) < MIC_DEVICE_CHECK_INTERVAL_SEC:
+                return False
+            last_device_check = now
+            new_idx, new_name, _backend = get_default_input_device(
+                prefer_pyaudio=(source is not None),
+            )
+            if new_name == "System Default" and new_idx is None:
+                return False
+            if (new_idx, new_name) != (active_device_index, active_device_name):
+                _console_log(
+                    f"[MIC] Default input changed: [{active_device_index}] {active_device_name} "
+                    f"-> [{new_idx}] {new_name} — restarting mic stream..."
+                )
+                global _ambient_calibrated
+                _ambient_calibrated = False
+                return True
+            return False
+
         while not self._quit_event.is_set():
             try:
                 if self._manual_trigger.is_set():
@@ -1759,11 +1867,14 @@ class VoiceController(QObject):
                     time.sleep(0.05)
                     continue
 
+                if _maybe_switch_default_mic():
+                    return
+
                 # Check if persistent PyAudio stream dropped internally
                 if source is not None:
                     stream = getattr(source, "stream", None)
                     if stream is None:
-                        logger.warning("Persistent mic stream closed; reopening cleanly.")
+                        _console_log("[MIC] Persistent mic stream closed; reopening cleanly.")
                         return
 
                 audio = capture_utterance(
@@ -1773,6 +1884,7 @@ class VoiceController(QObject):
                     stop_event=self._manual_trigger,
                     silence_stop_sec=WAKE_PAUSE_THRESHOLD,
                     persistent_source=source,
+                    device_index=active_device_index,
                 )
                 consecutive_errors = 0
                 if self._quit_event.is_set():
@@ -1786,11 +1898,14 @@ class VoiceController(QObject):
 
                 heard = transcribe_audio(recognizer, audio, language="en-IN")
                 if not heard:
+                    _console_log('[WAKE HEAR]: "" (unrecognized speech)')
                     continue
+
+                _console_log(f'[WAKE HEAR]: "{heard}"')
 
                 matched, trailing = match_wake_word(heard)
                 if matched:
-                    logger.info("Wake word detected in '%s' (trailing: '%s')", heard, trailing)
+                    _console_log(f'[WAKE MATCH]: "{heard}" -> trailing="{trailing}"')
                     # Instant visual feedback before opening/listening for follow-up command
                     if not trailing:
                         self._set_state(STATE_LISTENING)
@@ -1802,6 +1917,8 @@ class VoiceController(QObject):
                     )
             except sr.WaitTimeoutError:
                 consecutive_errors = 0
+                if _maybe_switch_default_mic():
+                    return
                 continue
             except (AttributeError, OSError, ValueError, RuntimeError) as exc:
                 consecutive_errors += 1
@@ -1842,12 +1959,10 @@ class VoiceController(QObject):
         recognizer.non_speaking_duration = WAKE_NON_SPEAKING_DURATION
         recognizer.phrase_threshold = WAKE_PHRASE_THRESHOLD
 
-        logger.info(
-            "ULTRON overlay voice worker started — WAKE ARMED (wake words: %s, pause=%.2fs, chunk=%.2fs, bridge: %s).",
-            WAKE_WORD_VARIANTS,
-            WAKE_PAUSE_THRESHOLD,
-            WAKE_PHRASE_TIME_LIMIT_SEC,
-            ULTRON_WEB_URL,
+        _console_log(
+            f"[WAKE INIT] ULTRON voice worker started — WAKE ARMED "
+            f"(pause={WAKE_PAUSE_THRESHOLD:.2f}s, chunk={WAKE_PHRASE_TIME_LIMIT_SEC:.2f}s, "
+            f"variants={len(WAKE_WORD_VARIANTS)})"
         )
 
         pyaudio_missing = False
@@ -1862,8 +1977,21 @@ class VoiceController(QObject):
                     and (pyaudio_fail_streak < 3 or now >= next_pyaudio_retry)
                 )
                 if use_pyaudio:
+                    dev_idx, dev_name, dev_backend = get_default_input_device(prefer_pyaudio=True)
+                    _console_log(
+                        f"[MIC] Selected input device: [{dev_idx}] {dev_name} (backend: {dev_backend})"
+                    )
                     try:
-                        with sr.Microphone() as source:
+                        try:
+                            mic_ctx = sr.Microphone(device_index=dev_idx)
+                        except OSError:
+                            _console_log(
+                                f"[MIC] Failed to open device [{dev_idx}] ({dev_name}); retrying system default."
+                            )
+                            dev_idx = None
+                            mic_ctx = sr.Microphone()
+
+                        with mic_ctx as source:
                             if not _ambient_calibrated:
                                 recognizer.adjust_for_ambient_noise(source, duration=0.15)
                                 recognizer.energy_threshold = min(
@@ -1874,9 +2002,17 @@ class VoiceController(QObject):
                             _pyaudio_available = True
                             pyaudio_fail_streak = 0
                             self._set_state(STATE_IDLE)
-                            logger.info("WAKE ARMED — PyAudio microphone stream active.")
-                            self._run_loop_with_source(sr, recognizer, source=source)
-                        # Stream exited cleanly for reopen; brief pause lets Windows release audio handle
+                            _console_log(
+                                f"[WAKE ARMED] PyAudio listening on [{dev_idx}] {dev_name}"
+                            )
+                            self._run_loop_with_source(
+                                sr,
+                                recognizer,
+                                source=source,
+                                active_device_index=dev_idx,
+                                active_device_name=dev_name,
+                            )
+                        # Stream exited cleanly for reopen/device change; brief pause lets Windows release audio handle
                         if not self._quit_event.is_set():
                             time.sleep(0.35)
                         continue
@@ -1901,9 +2037,19 @@ class VoiceController(QObject):
                             continue
 
                 # Temporary or permanent fallback to sounddevice fast-VAD listener
-                logger.info("WAKE ARMED — sounddevice fallback listener active.")
+                sd_idx, sd_name, sd_backend = get_default_input_device(prefer_pyaudio=False)
+                _console_log(
+                    f"[MIC] Selected input device: [{sd_idx}] {sd_name} (backend: {sd_backend})"
+                )
+                _console_log(f"[WAKE ARMED] sounddevice listening on [{sd_idx}] {sd_name}")
                 self._set_state(STATE_IDLE)
-                self._run_loop_with_source(sr, recognizer, source=None)
+                self._run_loop_with_source(
+                    sr,
+                    recognizer,
+                    source=None,
+                    active_device_index=sd_idx,
+                    active_device_name=sd_name,
+                )
             except Exception as exc:
                 logger.exception(
                     "Voice worker outer loop recovered from error — resetting to WAKE ARMED: %s",

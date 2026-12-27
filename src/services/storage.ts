@@ -25,7 +25,10 @@ export function loadSettings(): UltronSettings {
         typeof parsed.googleClientId === 'string' ? parsed.googleClientId : '',
       systemPrompt:
         typeof parsed.systemPrompt === 'string' && parsed.systemPrompt.trim().length > 0
-          ? parsed.systemPrompt
+          ? parsed.systemPrompt.replace(
+              '- For Hinglish, write natural everyday Indian Hinglish in clean Roman script (e.g., "Done! YouTube pe Arijit Singh search kar diya hai.", "5 minute ka focus timer start ho gaya.").',
+              '- For Hinglish and Hindi spoken replies, ALWAYS write Hindi words in Devanagari script (e.g., मैं, कर दिया, हो गया, बताओ, आज) while keeping natural English words and proper nouns in English script (e.g., "fresh start", "boss", "office", "YouTube", "email", "timer", "meeting") so ElevenLabs eleven_multilingual_v2 pronounces every word clearly without an English accent on Hindi words. Example: "Done boss! आज एक fresh start करते हैं। YouTube पर Arijit Singh search कर दिया है।"\n- Never write Hindi words in Roman/Latin script (do NOT write "kar diya", "batao", "aaj", "kya"). Always keep <<ACTION>> JSON keys, values like URLs, and labels in standard English/ASCII.',
+            )
           : DEFAULT_SETTINGS.systemPrompt,
       languageMode: isValidLanguageMode(parsed.languageMode)
         ? parsed.languageMode

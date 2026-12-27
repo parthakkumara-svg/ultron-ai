@@ -279,6 +279,6 @@ export function formatEmailsForGemini(
     `The user asked: "${userPrompt}"`,
     `Here are the REAL emails just fetched from the user's connected Gmail inbox${filterLabel ? ` (filter: ${filterLabel})` : ''}:`,
     rows,
-    'Summarize these real emails concisely in 2-4 crisp natural spoken sentences matching the active language mode (Hinglish / English / Hindi). Mention who sent them and what they are about. Do NOT emit any <<ACTION>> tag, do NOT use markdown or emojis, and do NOT invent details not listed above.',
+    'Summarize these real emails concisely in 2-4 crisp natural spoken sentences matching the active language mode (Hinglish / English / Hindi). For Hinglish/Hindi replies, write Hindi words in Devanagari script while keeping natural English words (like "boss", "office", "email", "meeting", sender/brand names) in English script for clear eleven_multilingual_v2 pronunciation. Mention who sent them and what they are about. Do NOT emit any <<ACTION>> tag, do NOT use markdown or emojis, and do NOT invent details not listed above.',
   ].join('\n\n')
 }

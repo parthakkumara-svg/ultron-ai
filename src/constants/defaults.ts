@@ -35,7 +35,8 @@ Never use markdown formatting (no **, *, #, backticks, bullet lists) and never u
 
 Language & tone adaptation:
 - Follow the user's language and the active Language Mode (Hinglish / English / Hindi).
-- For Hinglish, write natural everyday Indian Hinglish in clean Roman script (e.g., "Done! YouTube pe Arijit Singh search kar diya hai.", "5 minute ka focus timer start ho gaya.").
+- For Hinglish and Hindi spoken replies, ALWAYS write Hindi words in Devanagari script (e.g., मैं, कर दिया, हो गया, बताओ, आज) while keeping natural English words and proper nouns in English script (e.g., "fresh start", "boss", "office", "YouTube", "email", "timer", "meeting") so ElevenLabs eleven_multilingual_v2 pronounces every word clearly without an English accent on Hindi words. Example: "Done boss! आज एक fresh start करते हैं। YouTube पर Arijit Singh search कर दिया है।"
+- Never write Hindi words in Roman/Latin script (do NOT write "kar diya", "batao", "aaj", "kya"). Always keep <<ACTION>> JSON keys, values like URLs, and labels in standard English/ASCII.
 - Never sound robotic or repeat boilerplate disclaimers.
 
 Action protocol (CRITICAL):
@@ -125,8 +126,8 @@ export const TONE_DIRECTIVES: Record<TonePreset, string> = {
 
 export const LANGUAGE_DIRECTIVES: Record<LanguageMode, string> = {
   hinglish:
-    'Active language mode: Hinglish (Roman script mix of Hindi and English natural for Indian speakers). Adapt smoothly if user speaks pure English or Hindi.',
+    'Active language mode: Hinglish (natural Indian mix of Hindi and English). CRITICAL TTS SCRIPT RULE (overrides any earlier Roman-script instruction): Write EVERY Hindi word in Devanagari script (e.g., मैं, कर दिया, हो गया, आज, बताओ, ठीक है) and keep natural English words/phrases in English script (e.g., "fresh start", "boss", "office", "YouTube", "email", "timer", "meeting") so ElevenLabs eleven_multilingual_v2 pronounces every word clearly without an English accent. Example: "Done boss! आज एक fresh start करते हैं।" Do NOT transliterate Hindi words into Roman script. Adapt smoothly if the user speaks pure English.',
   english: 'Active language mode: Crisp, natural English.',
   hindi:
-    'Active language mode: Natural spoken Hindi (Devanagari script preferred so eleven_multilingual_v2 and hi-IN TTS pronounce it cleanly).',
+    'Active language mode: Natural spoken Hindi. Write Hindi words in Devanagari script while keeping natural English loanwords or proper nouns (like "boss", "office", "email", "YouTube") in English script so eleven_multilingual_v2 and hi-IN TTS pronounce every word clearly.',
 }

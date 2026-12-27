@@ -130,7 +130,8 @@ export const TONE_DIRECTIVES: Record<TonePreset, string> = {
 export const LANGUAGE_DIRECTIVES: Record<LanguageMode, string> = {
   hinglish:
     'Active language mode: Hinglish (natural Indian mix of Hindi and English). CRITICAL TTS SCRIPT RULE (overrides any earlier Roman-script instruction): Write EVERY Hindi word in Devanagari script (e.g., मैं, कर दिया, हो गया, आज, बताओ, ठीक है) and keep natural English words/phrases in English script (e.g., "fresh start", "boss", "office", "YouTube", "email", "timer", "meeting") so ElevenLabs eleven_multilingual_v2 pronounces every word clearly without an English accent. Example: "Done boss! आज एक fresh start करते हैं।" Do NOT transliterate Hindi words into Roman script. Adapt smoothly if the user speaks pure English.',
-  english: 'Active language mode: Crisp, natural English.',
+  english:
+    'Active language mode: Crisp, natural English ONLY. Reply entirely in clear, smooth English sentences even if the user speaks Hinglish or Hindi, so voice playback stays effortless and stutter-free.',
   hindi:
     'Active language mode: Natural spoken Hindi. Write Hindi words in Devanagari script while keeping natural English loanwords or proper nouns (like "boss", "office", "email", "YouTube") in English script so eleven_multilingual_v2 and hi-IN TTS pronounce every word clearly.',
 }

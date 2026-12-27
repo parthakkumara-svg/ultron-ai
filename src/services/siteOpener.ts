@@ -474,10 +474,28 @@ function hasMultiTaskConnector(prompt: string): boolean {
   return /\s+(?:aur|and|then|phir|also|plus)\s+/i.test(prompt)
 }
 
+const EXPLICIT_OPEN_SITE_REGEX =
+  /\b(?:open|kholo|khol\s*do|kholna|open\s*karo|open\s*kar\s*do|launch\s*karo|visit|go\s+to|goto|navigate\s+to|browser\s+me|browser\s+mein|new\s+tab)\b|^\s*(?:(?:hey\s+ultron|ultron|please|pls|bhai|zara)\s+)?launch\b|खोलो|खोल/iu
+
+export function hasExplicitOpenSiteCommand(prompt: string): boolean {
+  return EXPLICIT_OPEN_SITE_REGEX.test(stripSurroundingQuotes(prompt))
+}
+
 function shouldDeferToApiOrAi(prompt: string): boolean {
   const lower = prompt.toLowerCase()
+  const explicitOpen = hasExplicitOpenSiteCommand(prompt)
   // Never hijack content-creation prompts (ideas, scripts, titles, descriptions, etc.)
   if (isCreatorContentPrompt(prompt) && !hasExplicitOpenYouTubeIntent(prompt)) {
+    return true
+  }
+  // Route news, trending, live-info, and bare "search karo" / "search ..." queries to RESEARCHER
+  // unless the user explicitly says "open", "kholo", or "Google pe kholo".
+  if (
+    !explicitOpen &&
+    /\b(?:latest|news|headlines?|trending|kya\s+chal\s+raha|search\s+karo|search\s+kar\s*do|aaj\s+(?:ke|ki|ka))\b|ताज़ा|ताजा|खबर|न्यूज़|न्यूज|ट्रेंडिंग/iu.test(
+      lower,
+    )
+  ) {
     return true
   }
   // Never hijack explicit Workspace API, Notes, or Timer requests
@@ -526,6 +544,8 @@ function buildSearchIntent(
 }
 
 function tryMatchInSiteSearch(prompt: string, lang: LanguageMode): LocalSiteIntent | null {
+  const explicitOpen = hasExplicitOpenSiteCommand(prompt)
+
   // 1. Hinglish pattern: "<platform> pe/par/me/mein <query> [search karo|dhundho|dhoondo|batao|dikhao|chalao|lagao|play karo|find karo|dekho]"
   const hinglishMatch = prompt.match(
     /^([a-z0-9\s]+?)\s+(?:pe|par|me|mein)\s+(.+?)(?:\s+(?:search\s+karo|search\s+kar\s+do|search|dhundho|dhoondo|dhundo|batao|dikhao|chalao|chala\s+do|lagao|play\s+karo|play\s+kar\s+do|play|find\s+karo|find|dekho|kholo))?$/i,
@@ -534,6 +554,10 @@ function tryMatchInSiteSearch(prompt: string, lang: LanguageMode): LocalSiteInte
     const platformKey = normalizeSiteKey(hinglishMatch[1])
     const platform = SEARCH_PLATFORM_BY_ALIAS.get(platformKey)
     const rawQuery = hinglishMatch[2].trim()
+    // For Google, only open a browser tab if the user explicitly says open/kholo/Google pe kholo.
+    if (platformKey === 'google' && !explicitOpen) {
+      return null
+    }
     if (platform && rawQuery && !/^(?:stats|channel\s+stats|subscribers?)$/i.test(rawQuery)) {
       return buildSearchIntent(platform, rawQuery, lang)
     }
@@ -546,6 +570,9 @@ function tryMatchInSiteSearch(prompt: string, lang: LanguageMode): LocalSiteInte
   if (englishOnMatch) {
     const platformKey = normalizeSiteKey(englishOnMatch[2])
     const platform = SEARCH_PLATFORM_BY_ALIAS.get(platformKey)
+    if (platformKey === 'google' && !explicitOpen) {
+      return null
+    }
     if (platform) {
       return buildSearchIntent(platform, englishOnMatch[1], lang)
     }
@@ -554,7 +581,11 @@ function tryMatchInSiteSearch(prompt: string, lang: LanguageMode): LocalSiteInte
   // 3. Prefix pattern: "search <platform> for <query>" or "<platform> search <query>"
   const prefixForMatch = prompt.match(/^(?:search|find)\s+([a-z0-9\s]+?)\s+(?:for)\s+(.+)$/i)
   if (prefixForMatch) {
-    const platform = SEARCH_PLATFORM_BY_ALIAS.get(normalizeSiteKey(prefixForMatch[1]))
+    const platformKey = normalizeSiteKey(prefixForMatch[1])
+    const platform = SEARCH_PLATFORM_BY_ALIAS.get(platformKey)
+    if (platformKey === 'google' && !explicitOpen) {
+      return null
+    }
     if (platform) {
       return buildSearchIntent(platform, prefixForMatch[2], lang)
     }
@@ -564,15 +595,19 @@ function tryMatchInSiteSearch(prompt: string, lang: LanguageMode): LocalSiteInte
     /^([a-z0-9\s]+?)\s+(?:search|find)\s+(.+)$/i,
   )
   if (platformSearchMatch) {
-    const platform = SEARCH_PLATFORM_BY_ALIAS.get(normalizeSiteKey(platformSearchMatch[1]))
+    const platformKey = normalizeSiteKey(platformSearchMatch[1])
+    const platform = SEARCH_PLATFORM_BY_ALIAS.get(platformKey)
+    if (platformKey === 'google' && !explicitOpen) {
+      return null
+    }
     if (platform) {
       return buildSearchIntent(platform, platformSearchMatch[2], lang)
     }
   }
 
-  // 4. Direct "google <query>" (skip known Google services like "google drive", "google docs")
+  // 4. Direct "google <query>" — only open a tab when explicitly asked to open/kholo
   const googleDirect = prompt.match(/^google\s+(.+)$/i)
-  if (googleDirect) {
+  if (googleDirect && explicitOpen) {
     const rest = googleDirect[1].trim()
     const firstWord = rest.split(/\s+/)[0]?.toLowerCase() ?? ''
     if (
@@ -585,10 +620,13 @@ function tryMatchInSiteSearch(prompt: string, lang: LanguageMode): LocalSiteInte
     }
   }
 
-  // 5. Generic explicit search: "search <query>" / "search for <query>"
+  // 5. Generic explicit search: only open a Google tab if the user explicitly asks to open/kholo.
+  //    Otherwise defer to RESEARCHER (/api/search + grounded summary + Sources chips).
   const genericSearch = prompt.match(/^(?:search\s+(?:for\s+)?|dhundho\s+|dhoondo\s+)(.+)$/i)
-  if (genericSearch) {
-    const query = genericSearch[1].trim()
+  if (genericSearch && explicitOpen) {
+    const query = genericSearch[1]
+      .replace(/\b(?:open|kholo|khol\s*do|in\s+(?:a\s+)?new\s+tab|in\s+browser)\b/gi, '')
+      .trim()
     if (query && !/\b(?:on|in)\b\s+[a-z0-9]+$/i.test(query)) {
       const label = `Google: ${query.slice(0, 34)}`
       const copy = formatOpenCopy(label, lang, true)

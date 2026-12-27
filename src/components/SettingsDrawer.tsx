@@ -151,7 +151,6 @@ const NAV_GROUPS: Array<{ label: string; items: NavItem[] }> = [
 
 const ALL_NAV_ITEMS: NavItem[] = NAV_GROUPS.flatMap((g) => g.items)
 
-const LANGUAGE_OPTIONS: LanguageMode[] = ['hinglish', 'english', 'hindi']
 const TONE_OPTIONS: Array<{ id: TonePreset; label: string; desc: string }> = [
   { id: 'casual', label: 'Smart / Casual', desc: 'Witty & punchy' },
   { id: 'formal', label: 'Formal', desc: 'Composed & exact' },
@@ -627,28 +626,55 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div className="space-y-4">
                     <div className="rounded-2xl border border-white/8 bg-white/[0.025] p-4 space-y-2.5">
-                      <label
-                        htmlFor="language-mode-select"
-                        className="block text-xs font-semibold text-white/90"
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="block text-xs font-semibold text-white/90">
+                          Reply Language
+                        </span>
+                        <span className="font-mono text-[9px] uppercase tracking-[0.12em] text-white/40">
+                          {LANGUAGE_LABELS[settings.languageMode].speechLang}
+                        </span>
+                      </div>
+                      <div
+                        id="language-mode-toggle"
+                        role="radiogroup"
+                        aria-label="Reply Language"
+                        className="grid grid-cols-3 gap-2"
                       >
-                        Language Mode
-                      </label>
-                      <select
-                        id="language-mode-select"
-                        value={settings.languageMode}
-                        onChange={(e) =>
-                          onUpdate({ languageMode: e.target.value as LanguageMode })
-                        }
-                        className="w-full cursor-pointer rounded-xl border border-white/12 bg-[#0f0305] px-3.5 py-2.5 text-xs text-white transition-colors focus:border-crimson/65 focus:outline-none focus:ring-1 focus:ring-crimson/40"
-                      >
-                        {LANGUAGE_OPTIONS.map((mode) => (
-                          <option key={mode} value={mode} className="bg-[#0d0305] text-white">
-                            {LANGUAGE_LABELS[mode].title} — {LANGUAGE_LABELS[mode].subtitle}
-                          </option>
-                        ))}
-                      </select>
+                        {(['english', 'hinglish', 'hindi'] as LanguageMode[]).map((mode) => {
+                          const active = settings.languageMode === mode
+                          return (
+                            <button
+                              key={mode}
+                              type="button"
+                              role="radio"
+                              aria-checked={active}
+                              id={`lang-toggle-${mode}`}
+                              onClick={() => onUpdate({ languageMode: mode })}
+                              className={`cursor-pointer rounded-xl border px-2.5 py-2 text-center transition-all ${
+                                active
+                                  ? 'border-crimson/70 bg-crimson/20 text-white shadow-[0_0_14px_rgba(255,26,53,0.22)]'
+                                  : 'border-white/10 bg-white/[0.03] text-white/65 hover:border-white/25 hover:text-white'
+                              }`}
+                            >
+                              <div className="text-[11px] font-semibold leading-tight">
+                                {LANGUAGE_LABELS[mode].title}
+                              </div>
+                              <div className="mt-0.5 text-[9px] opacity-65">
+                                {mode === 'english'
+                                  ? 'Smoothest TTS'
+                                  : mode === 'hinglish'
+                                    ? 'Devanagari mix'
+                                    : 'Pure Hindi'}
+                              </div>
+                            </button>
+                          )
+                        })}
+                      </div>
+                      <p className="text-[10.5px] leading-relaxed text-white/42">
+                        Switch to <span className="font-medium text-white/70">English</span> for crisp, stutter-free ElevenLabs playback. Hinglish auto-normalizes common Hindi words for cleaner pronunciation.
+                      </p>
                     </div>
 
                     <div className="rounded-2xl border border-white/8 bg-white/[0.025] p-4 space-y-2.5">

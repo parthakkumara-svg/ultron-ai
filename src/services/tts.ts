@@ -26,6 +26,66 @@ const AUDIO_READY_TIMEOUT_MS = 4000
 const AUDIO_CTX_RESUME_TIMEOUT_MS = 400
 const VOICES_LOAD_TIMEOUT_MS = 500
 
+const HINGLISH_TTS_REPLACEMENTS: ReadonlyArray<[RegExp, string]> = [
+  [/\bkar\s+diya\b/gi, 'कर दिया'],
+  [/\bho\s+gaya\b/gi, 'हो गया'],
+  [/\bkar\s+do\b/gi, 'कर दो'],
+  [/\bnahin\b/gi, 'नहीं'],
+  [/\bnahi\b/gi, 'नहीं'],
+  [/\bhaan\b/gi, 'हाँ'],
+  [/\bhain\b/gi, 'हैं'],
+  [/\bhoon\b/gi, 'हूँ'],
+  [/\bhai\b/gi, 'है'],
+  [/\bkya\b/gi, 'क्या'],
+  [/\baaj\b/gi, 'आज'],
+  [/\baur\b/gi, 'और'],
+  [/\bmein\b/gi, 'में'],
+  [/\bmera\b/gi, 'मेरा'],
+  [/\bmeri\b/gi, 'मेरी'],
+  [/\baapka\b/gi, 'आपका'],
+  [/\baapki\b/gi, 'आपकी'],
+  [/\btumhara\b/gi, 'तुम्हारा'],
+  [/\bmujhe\b/gi, 'मुझे'],
+  [/\bbatao\b/gi, 'बताओ'],
+  [/\bchahiye\b/gi, 'चाहिए'],
+  [/\bmatlab\b/gi, 'मतलब'],
+  [/\babhi\b/gi, 'अभी'],
+  [/\bkaise\b/gi, 'कैसे'],
+  [/\bkyunki\b/gi, 'क्योंकि'],
+  [/\bkyun\b/gi, 'क्यों'],
+  [/\blekin\b/gi, 'लेकिन'],
+  [/\bphir\b/gi, 'फिर'],
+  [/\byeh\b/gi, 'यह'],
+  [/\bwoh\b/gi, 'वह'],
+]
+
+/**
+ * Smooths punctuation, script boundaries, and stutter-prone Romanized Hinglish tokens
+ * so ElevenLabs eleven_multilingual_v2 produces steadier, stutter-free playback.
+ */
+export function smoothTextForTts(rawText: string, languageMode: LanguageMode): string {
+  let text = rawText
+    .replace(/\s*[|/]\s*/g, ', ')
+    .replace(/\.{2,}/g, '.')
+    .replace(/([!?।]){2,}/g, '$1')
+    .replace(/[—–]+/g, ', ')
+    .replace(/\s*,\s*,+/g, ', ')
+    .replace(/\s+/g, ' ')
+    .trim()
+
+  if (languageMode === 'hinglish') {
+    for (const [pattern, replacement] of HINGLISH_TTS_REPLACEMENTS) {
+      text = text.replace(pattern, replacement)
+    }
+  }
+
+  return text
+    .replace(/([.!?।])\s*,+/g, '$1')
+    .replace(/\s+([,.!?।])/g, '$1')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+}
+
 function formatPlaybackError(err: unknown, fallback: string): string {
   if (err instanceof DOMException) {
     if (err.name === 'NotAllowedError') {
@@ -293,9 +353,11 @@ class UltronSpeechEngine {
     apiKey: string,
     voiceId: string,
     signal: AbortSignal,
+    languageMode: LanguageMode = 'hinglish',
   ): Promise<ArrayBuffer> {
     const endpoint = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}`
     const maxAttempts = 2
+    const isIndicMode = languageMode === 'hinglish' || languageMode === 'hindi'
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       if (signal.aborted) {
@@ -314,9 +376,9 @@ class UltronSpeechEngine {
           text: cleanText,
           model_id: 'eleven_multilingual_v2',
           voice_settings: {
-            stability: 0.48,
-            similarity_boost: 0.78,
-            style: 0.25,
+            stability: isIndicMode ? 0.62 : 0.56,
+            similarity_boost: isIndicMode ? 0.82 : 0.8,
+            style: isIndicMode ? 0.12 : 0.16,
             use_speaker_boost: true,
           },
         }),
@@ -826,7 +888,7 @@ class UltronSpeechEngine {
   }
 
   private async runSpeak({ text, settings, onFallbackNotice }: SpeakOptions): Promise<SpeakResult> {
-    const cleanText = sanitizeForSpeech(text)
+    const cleanText = smoothTextForTts(sanitizeForSpeech(text), settings.languageMode)
     if (!cleanText) return { provider: 'none' }
 
     // Advance playbackId so any stale async callbacks from an earlier clip are ignored
@@ -874,6 +936,7 @@ class UltronSpeechEngine {
           apiKey,
           voiceId,
           controller.signal,
+          settings.languageMode,
         )
       } catch (err) {
         window.clearTimeout(timeoutId)

@@ -36,7 +36,11 @@ import {
 } from '../services/googleAuth'
 import { createCalendarEvent, listUpcomingCalendarEvents } from '../services/googleCalendar'
 import { sfxEngine } from '../services/sfx'
-import { matchLocalSiteIntent, type LocalSiteIntent } from '../services/siteOpener'
+import {
+  hasExplicitOpenSiteCommand,
+  matchLocalSiteIntent,
+  type LocalSiteIntent,
+} from '../services/siteOpener'
 import {
   getSpeechRecognitionCtor,
   isDesktopOrbEnv,
@@ -1593,9 +1597,13 @@ export function useUltronEngine() {
           })
         }
 
-        // Prevent spurious open_url actions from overriding a grounded RESEARCHER web summary
+        // Prevent spurious open_url actions from overriding RESEARCHER web summaries/search turns
+        // unless the user explicitly said "open", "kholo", or "Google pe kholo".
         const effectiveAction =
-          webSources.length > 0 && parsed.action?.type === 'open_url' ? null : parsed.action
+          parsed.action?.type === 'open_url' &&
+          (webSources.length > 0 || (routedRole === 'RESEARCHER' && !hasExplicitOpenSiteCommand(prompt)))
+            ? null
+            : parsed.action
 
         let finalDisplayText = parsed.displayText
         let finalSpeechText = parsed.speechText

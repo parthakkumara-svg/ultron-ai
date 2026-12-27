@@ -21,7 +21,7 @@ import {
   parseCreatorDraftFromText,
 } from '../services/creatorStudio'
 import { compareMessagesChronologically } from '../services/storage'
-import { getSourceDomainLabel, stripUrlsForSpeech } from '../services/webSearch'
+import { getSourceChipLabel, stripUrlsForSpeech } from '../services/webSearch'
 import type { AssistantState, ChatMessage, CreatorDraft, LanguageMode, UltronNote } from '../types/ultron'
 
 export type SideDrawerTab = 'memory' | 'notes'
@@ -524,7 +524,7 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
                                     className="inline-flex max-w-full items-center gap-1 rounded-md border border-emerald-400/28 bg-emerald-500/[0.08] px-2 py-0.5 text-[10px] text-emerald-100/90 transition-colors hover:border-emerald-300/60 hover:bg-emerald-500/20 hover:text-white"
                                   >
                                     <span className="max-w-[170px] truncate">
-                                      {getSourceDomainLabel(src.url)}
+                                      {getSourceChipLabel(src)}
                                     </span>
                                     <ExternalLink className="h-2.5 w-2.5 shrink-0 text-emerald-300/80" />
                                   </a>

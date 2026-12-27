@@ -83,8 +83,12 @@ import {
   type VoiceLockStatus,
 } from '../services/voiceLock'
 import {
+  buildFallbackHeadlineSummary,
   buildGroundedSearchContext,
+  buildGroundedUserMessage,
+  buildSearchUnavailableReply,
   fetchLiveWebSearch,
+  isPlaceholderSearchReply,
   shouldTriggerLiveWebSearch,
   stripUrlsForSpeech,
 } from '../services/webSearch'
@@ -1529,6 +1533,7 @@ export function useUltronEngine() {
 
         let webSources: WebSearchSource[] = []
         let searchContext: string | undefined
+        let llmPrompt = prompt
         if (shouldTriggerLiveWebSearch(prompt, routedRole)) {
           setRetryStatus('Searching live web...')
           const searchRes = await fetchLiveWebSearch(prompt, abortController.signal, 5)
@@ -1539,15 +1544,63 @@ export function useUltronEngine() {
           setRetryStatus(null)
           if (searchRes.ok && searchRes.results.length > 0) {
             webSources = searchRes.results
-            searchContext = buildGroundedSearchContext(searchRes.query || prompt, webSources)
+            const resolvedQuery = searchRes.query || prompt
+            searchContext = buildGroundedSearchContext(resolvedQuery, webSources)
+            llmPrompt = buildGroundedUserMessage(prompt, resolvedQuery, webSources)
             console.info(
               `[ULTRON WebSearch] Grounded with ${webSources.length} source(s) via ${searchRes.source}`,
             )
+          } else {
+            console.warn(
+              '[ULTRON WebSearch] Live search returned empty or failed:',
+              searchRes.error || 'No results',
+            )
+            const unavailableReply = buildSearchUnavailableReply(
+              searchRes.query || prompt,
+              settingsRef.current.languageMode,
+            )
+            appendMessages([
+              {
+                id: makeId('msg-m'),
+                role: 'model',
+                text: unavailableReply,
+                timestamp: Math.max(Date.now(), userMessage.timestamp + 1),
+                modelUsed: 'web-search-unavailable',
+                agentRole: 'RESEARCHER',
+              },
+            ])
+            pushToast({
+              kind: 'warning',
+              title: 'Live Search Unavailable',
+              message: searchRes.error || 'No live results returned right now.',
+              durationMs: 4500,
+            })
+            notifyComplete({
+              status: 'done',
+              reply: unavailableReply,
+              speechText: unavailableReply,
+              modelUsed: 'web-search-unavailable',
+              agentRole: 'RESEARCHER',
+            })
+            if (!skipTts) {
+              stateRef.current = 'SPEAKING'
+              setAssistantState('SPEAKING')
+              setLiveTranscript('')
+              await ttsEngine.speak({
+                text: unavailableReply,
+                settings: settingsRef.current,
+                onFallbackNotice: (title, message) => {
+                  pushToast({ kind: 'warning', title, message, durationMs: 6500 })
+                },
+              })
+              completedSpokenTurn = true
+            }
+            return
           }
         }
 
         const result = await generateOrchestratedReply(
-          prompt,
+          llmPrompt,
           priorHistory,
           settingsRef.current,
           routedRole,
@@ -1689,7 +1742,19 @@ export function useUltronEngine() {
               durationMs: 3600,
             })
           }
-        } else if (finalAgentRole === 'RESEARCHER' && webSources.length > 0) {
+        } else if (webSources.length > 0) {
+          finalAgentRole = 'RESEARCHER'
+          if (isPlaceholderSearchReply(finalDisplayText)) {
+            const synthesized = buildFallbackHeadlineSummary(
+              webSources,
+              settingsRef.current.languageMode,
+            )
+            console.warn(
+              '[ULTRON WebSearch] Replaced placeholder LLM reply with headline summary.',
+            )
+            finalDisplayText = synthesized
+            finalSpeechText = synthesized
+          }
           resultData = {
             kind: 'web_sources',
             sources: webSources,

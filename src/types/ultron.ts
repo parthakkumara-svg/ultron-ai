@@ -91,6 +91,7 @@ export interface WebSearchSource {
   title: string
   url: string
   snippet: string
+  sourceName?: string
 }
 
 export interface ActionResultData {

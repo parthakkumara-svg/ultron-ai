@@ -8,6 +8,12 @@ import {
   MAX_STORED_MESSAGES,
 } from '../constants/defaults'
 import { parseGeminiResponse, stripSurroundingQuotes } from '../services/actionParser'
+import {
+  buildCreatorSpokenSummary,
+  formatCreatorDraftForNote,
+  getCreatorDraftNoteHeader,
+  parseCreatorDraft,
+} from '../services/creatorStudio'
 import { GeminiError } from '../services/gemini'
 import {
   formatEmailsForGemini,
@@ -75,6 +81,7 @@ import {
 import { getYouTubeChannelStats, searchYouTubeVideos } from '../services/youtube'
 import type {
   ActionResultData,
+  CreatorDraft,
   ActiveTimer,
   AgentRole,
   AssistantState,
@@ -1608,6 +1615,41 @@ export function useUltronEngine() {
             setActiveAgent('OPERATOR')
             executeAction(parsed.action, { externalUrlOpen })
           }
+        } else if (finalAgentRole === 'CREATOR') {
+          const creatorParsed = parseCreatorDraft(result.rawText)
+          if (creatorParsed.draft) {
+            const header = getCreatorDraftNoteHeader(creatorParsed.draft.title)
+            const currentNotes = notesRef.current
+            const alreadySaved = currentNotes.some((n) => n.text.startsWith(header))
+            if (!alreadySaved) {
+              const draftNote: UltronNote = {
+                id: makeId('note'),
+                text: formatCreatorDraftForNote(creatorParsed.draft),
+                completed: false,
+                createdAt: Date.now(),
+              }
+              const updatedNotes = [draftNote, ...currentNotes].slice(0, 120)
+              notesRef.current = updatedNotes
+              setNotes(updatedNotes)
+              playConfirmChimeIfEnabled()
+            }
+            finalDisplayText = creatorParsed.cleanText
+            finalSpeechText = buildCreatorSpokenSummary(
+              creatorParsed.draft,
+              true,
+              settingsRef.current.languageMode,
+            )
+            resultData = {
+              kind: 'creator_draft',
+              creatorDraft: creatorParsed.draft,
+            }
+            pushToast({
+              kind: 'success',
+              title: alreadySaved ? 'Creator Draft Ready' : 'Draft Auto-Saved to Notes',
+              message: `“${creatorParsed.draft.title}”`,
+              durationMs: 3600,
+            })
+          }
         }
 
         const modelMessage: ChatMessage = {
@@ -1700,6 +1742,7 @@ export function useUltronEngine() {
       appendMessages,
       clearFollowUpTimers,
       executeAction,
+      playConfirmChimeIfEnabled,
       pushToast,
       runGoogleAction,
       runNoteAction,
@@ -2580,6 +2623,45 @@ export function useUltronEngine() {
     [playConfirmChimeIfEnabled],
   )
 
+  const saveCreatorDraftNote = useCallback(
+    (draft: CreatorDraft, options?: { silent?: boolean }): boolean => {
+      const header = getCreatorDraftNoteHeader(draft.title)
+      const current = notesRef.current
+      if (current.some((n) => n.text.startsWith(header))) {
+        if (!options?.silent) {
+          pushToast({
+            kind: 'info',
+            title: 'Already in Notes',
+            message: `“${draft.title}” is already saved in the Notes tab.`,
+            durationMs: 2800,
+          })
+        }
+        return false
+      }
+      const noteText = formatCreatorDraftForNote(draft)
+      const newNote: UltronNote = {
+        id: makeId('note'),
+        text: noteText,
+        completed: false,
+        createdAt: Date.now(),
+      }
+      const updated = [newNote, ...current].slice(0, 120)
+      notesRef.current = updated
+      setNotes(updated)
+      playConfirmChimeIfEnabled()
+      if (!options?.silent) {
+        pushToast({
+          kind: 'success',
+          title: 'Saved to Notes',
+          message: `YouTube draft “${draft.title}” added to Notes.`,
+          durationMs: 3200,
+        })
+      }
+      return true
+    },
+    [playConfirmChimeIfEnabled, pushToast],
+  )
+
   const toggleNote = useCallback(
     (id: string) => {
       sfxEngine.unlock()
@@ -2979,6 +3061,7 @@ export function useUltronEngine() {
     enrollVoiceprint,
     resetVoiceprint,
     addNote,
+    saveCreatorDraftNote,
     toggleNote,
     deleteNote,
     clearNotes,

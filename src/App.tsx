@@ -135,12 +135,14 @@ export function App() {
         notes={engine.notes}
         replayingMessageId={engine.replayingMessageId}
         assistantState={engine.assistantState}
+        languageMode={engine.settings.languageMode}
         onClose={() => setMemoryOpen(false)}
         onSendText={engine.submitTextCommand}
         onClearMemory={engine.handleClearMemory}
         onReplayMessage={engine.replayMessage}
         onNotifyCopied={handleNotifyCopied}
         onAddNote={engine.addNote}
+        onSaveDraftToNotes={engine.saveCreatorDraftNote}
         onToggleNote={engine.toggleNote}
         onDeleteNote={engine.deleteNote}
         onClearNotes={engine.clearNotes}

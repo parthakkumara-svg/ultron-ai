@@ -4,6 +4,7 @@ import {
   stripSurroundingQuotes,
 } from './actionParser'
 import { LANGUAGE_DIRECTIVES, TONE_DIRECTIVES } from '../constants/defaults'
+import { CREATOR_STUDIO_DIRECTIVE } from './creatorStudio'
 import { GeminiError, generateUltronReply, type GeminiRequestOptions, type GeminiRetryHandler } from './gemini'
 import { generateGroqReply, GROQ_SMART_MODEL, resolveGroqApiKey } from './groq'
 import type { AgentRole, ChatMessage, UltronSettings } from '../types/ultron'
@@ -24,8 +25,7 @@ export const AGENT_ROLE_META: Record<AgentRole, AgentRoleMeta> = {
   CREATOR: {
     role: 'CREATOR',
     label: 'CREATOR',
-    directive:
-      'Active agent role: CREATOR — expert YouTube & content strategist. Craft punchy video ideas, hooks, scripts, titles, descriptions, tags, and thumbnail prompts tailored for high retention. Keep spoken summaries crisp (2-4 sentences unless script details are requested). CRITICAL: Do NOT emit <<ACTION>> open_url or youtube_search tags unless the user explicitly asked to open or play YouTube.',
+    directive: CREATOR_STUDIO_DIRECTIVE,
   },
   RESEARCHER: {
     role: 'RESEARCHER',

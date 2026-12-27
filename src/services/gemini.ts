@@ -402,7 +402,7 @@ async function requestGeminiModel(
 
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`
   const generationConfig: Record<string, unknown> = {
-    maxOutputTokens: 1024,
+    maxOutputTokens: 1536,
   }
   if (includeThinking) {
     generationConfig.thinkingConfig = {

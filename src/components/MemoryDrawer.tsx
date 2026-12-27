@@ -13,8 +13,14 @@ import {
   Volume2,
   X,
 } from 'lucide-react'
+import { CreatorDraftCard } from './CreatorDraftCard'
+import {
+  buildCreatorSpokenSummary,
+  getCreatorDraftNoteHeader,
+  parseCreatorDraftFromText,
+} from '../services/creatorStudio'
 import { compareMessagesChronologically } from '../services/storage'
-import type { AssistantState, ChatMessage, UltronNote } from '../types/ultron'
+import type { AssistantState, ChatMessage, CreatorDraft, LanguageMode, UltronNote } from '../types/ultron'
 
 export type SideDrawerTab = 'memory' | 'notes'
 
@@ -26,12 +32,14 @@ interface MemoryDrawerProps {
   notes: UltronNote[]
   replayingMessageId: string | null
   assistantState: AssistantState
+  languageMode?: LanguageMode
   onClose: () => void
   onSendText: (text: string) => void
   onClearMemory: () => void
   onReplayMessage: (messageId: string, text: string) => void
   onNotifyCopied: () => void
   onAddNote: (text: string) => void
+  onSaveDraftToNotes: (draft: CreatorDraft) => void
   onToggleNote: (id: string) => void
   onDeleteNote: (id: string) => void
   onClearNotes: (filter: 'all' | 'completed') => void
@@ -56,12 +64,14 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
   notes,
   replayingMessageId,
   assistantState,
+  languageMode = 'hinglish',
   onClose,
   onSendText,
   onClearMemory,
   onReplayMessage,
   onNotifyCopied,
   onAddNote,
+  onSaveDraftToNotes,
   onToggleNote,
   onDeleteNote,
   onClearNotes,
@@ -248,12 +258,37 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
                   const isUser = msg.role === 'user'
                   const isCopied = copiedId === msg.id
                   const isReplaying = replayingMessageId === msg.id && assistantState === 'SPEAKING'
+                  const creatorDraft = !isUser
+                    ? (msg.resultData?.creatorDraft ??
+                      (msg.agentRole === 'CREATOR' ? parseCreatorDraftFromText(msg.text) : null))
+                    : null
+                  const isDraftSaved = creatorDraft
+                    ? notes.some((n) => n.text.startsWith(getCreatorDraftNoteHeader(creatorDraft.title)))
+                    : false
+                  const replayText = creatorDraft
+                    ? buildCreatorSpokenSummary(creatorDraft, isDraftSaved, languageMode)
+                    : msg.text
 
                   return (
                     <div
                       key={msg.id}
                       className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
                     >
+                      {creatorDraft ? (
+                        <div className="w-full max-w-[96%]">
+                          <CreatorDraftCard
+                            draft={creatorDraft}
+                            isSavedToNotes={isDraftSaved}
+                            onSaveToNotes={onSaveDraftToNotes}
+                            copiedKey={
+                              copiedId?.startsWith(`${msg.id}:`)
+                                ? copiedId.slice(msg.id.length + 1)
+                                : null
+                            }
+                            onCopyText={(value, key) => void handleCopy(`${msg.id}:${key}`, value)}
+                          />
+                        </div>
+                      ) : (
                       <div
                         className={`max-w-[90%] rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed ${
                           isUser
@@ -466,6 +501,7 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
                             </div>
                           )}
                       </div>
+                      )}
 
                       {/* Metadata row + Copy & Replay buttons for ULTRON replies */}
                       <div
@@ -542,7 +578,7 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
 
                             <button
                               type="button"
-                              onClick={() => void onReplayMessage(msg.id, msg.text)}
+                              onClick={() => void onReplayMessage(msg.id, replayText)}
                               aria-label={isReplaying ? 'Stop replay' : 'Replay reply'}
                               title={isReplaying ? 'Stop speaking' : 'Replay reply'}
                               className={`flex h-6 w-6 cursor-pointer items-center justify-center rounded-md border transition-colors ${
@@ -657,7 +693,7 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
 
                     <div className="min-w-0 flex-1">
                       <p
-                        className={`break-words text-xs leading-relaxed ${
+                        className={`whitespace-pre-wrap break-words text-xs leading-relaxed ${
                           note.completed ? 'line-through text-white/42' : 'text-white/92'
                         }`}
                       >
@@ -668,14 +704,30 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
                       </span>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => onDeleteNote(note.id)}
-                      aria-label="Delete note"
-                      className="shrink-0 cursor-pointer rounded p-1 text-white/35 transition-colors hover:bg-crimson/20 hover:text-crimson-bright"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      <button
+                        type="button"
+                        onClick={() => void handleCopy(`note:${note.id}`, note.text)}
+                        aria-label="Copy note"
+                        title={copiedId === `note:${note.id}` ? 'Copied!' : 'Copy note'}
+                        className="cursor-pointer rounded p-1 text-white/35 transition-colors hover:bg-white/10 hover:text-white"
+                      >
+                        {copiedId === `note:${note.id}` ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-400" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => onDeleteNote(note.id)}
+                        aria-label="Delete note"
+                        className="cursor-pointer rounded p-1 text-white/35 transition-colors hover:bg-crimson/20 hover:text-crimson-bright"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </div>
                 ))
               )}

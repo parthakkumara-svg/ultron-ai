@@ -76,6 +76,17 @@ export interface GmailMessageItem {
   isUnread: boolean
 }
 
+export interface CreatorDraft {
+  title: string
+  hook: string
+  script: string
+  description: string
+  tags: string
+  thumbnailPrompt: string
+  veoPrompts: string[]
+  spokenSummary?: string
+}
+
 export interface ActionResultData {
   kind:
     | 'calendar_events'
@@ -84,12 +95,14 @@ export interface ActionResultData {
     | 'youtube_search'
     | 'gmail_messages'
     | 'notes'
+    | 'creator_draft'
   events?: GoogleCalendarEventItem[]
   createdEvent?: GoogleCalendarEventItem
   channel?: YouTubeChannelStats
   videos?: YouTubeVideoResult[]
   emails?: GmailMessageItem[]
   notes?: UltronNote[]
+  creatorDraft?: CreatorDraft
 }
 
 export type BrowserTarget = 'chrome' | 'edge' | 'firefox' | 'brave'

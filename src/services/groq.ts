@@ -69,7 +69,10 @@ export async function generateGroqReply(
     const controller = new AbortController()
     const onExternalAbort = () => controller.abort()
     signal?.addEventListener('abort', onExternalAbort, { once: true })
-    const timeoutId = window.setTimeout(() => controller.abort(), Math.min(REQUEST_TIMEOUT_MS, 9500))
+    const timeoutId = window.setTimeout(
+      () => controller.abort(),
+      role === 'CREATOR' ? Math.max(REQUEST_TIMEOUT_MS, 14000) : Math.min(REQUEST_TIMEOUT_MS, 9500),
+    )
 
     try {
       const resp = await fetch(GROQ_CHAT_ENDPOINT, {
@@ -83,7 +86,7 @@ export async function generateGroqReply(
           model,
           messages,
           temperature: role === 'CREATOR' ? 0.75 : role === 'RESEARCHER' ? 0.35 : 0.6,
-          max_tokens: role === 'CREATOR' || role === 'RESEARCHER' ? 420 : 220,
+          max_tokens: role === 'CREATOR' ? 1200 : role === 'RESEARCHER' ? 520 : 220,
         }),
       })
 

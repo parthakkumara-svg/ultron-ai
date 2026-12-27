@@ -42,6 +42,13 @@ import {
   saveNotes,
   saveSettings,
 } from '../services/storage'
+import {
+  clearRemoteMemory,
+  fetchRemoteMessages,
+  isSupabaseConfigured,
+  pushMessagesToSupabase,
+  subscribeToMemoryChanges,
+} from '../services/supabaseMemory'
 import { ttsEngine } from '../services/tts'
 import {
   enrollOwnerVoice,
@@ -231,6 +238,91 @@ export function useUltronEngine() {
     messagesRef.current = messages
     saveMessages(messages)
   }, [messages])
+
+  const localSessionMsgIdsRef = useRef<Set<string>>(new Set())
+  const memoryEpochRef = useRef(0)
+
+  const appendMessages = useCallback((items: ChatMessage[]) => {
+    if (items.length === 0) return
+    for (const item of items) {
+      localSessionMsgIdsRef.current.add(item.id)
+    }
+    setMessages((prev) => {
+      const seen = new Set(prev.map((m) => m.id))
+      const fresh = items.filter((m) => !seen.has(m.id))
+      if (fresh.length === 0) return prev
+      return [...prev, ...fresh]
+        .sort((a, b) => a.timestamp - b.timestamp || a.id.localeCompare(b.id))
+        .slice(-MAX_STORED_MESSAGES)
+    })
+    void pushMessagesToSupabase(items)
+  }, [])
+
+  // Real-time Memory sync via Supabase (localStorage remains instant cache & offline fallback)
+  useEffect(() => {
+    if (!isSupabaseConfigured) return
+
+    let active = true
+    const fetchEpoch = memoryEpochRef.current
+
+    void fetchRemoteMessages(MAX_STORED_MESSAGES).then((res) => {
+      if (!active || !res.ok || fetchEpoch !== memoryEpochRef.current) return
+      setMessages((prev) => {
+        const localById = new Map(prev.map((m) => [m.id, m]))
+        const mergedById = new Map<string, ChatMessage>()
+
+        for (const remote of res.messages) {
+          const cached = localById.get(remote.id)
+          // Preserve rich local action/resultData cards when IDs match
+          mergedById.set(
+            remote.id,
+            cached
+              ? {
+                  ...remote,
+                  action: cached.action ?? remote.action,
+                  resultData: cached.resultData ?? remote.resultData,
+                  modelUsed: remote.modelUsed ?? cached.modelUsed,
+                }
+              : remote,
+          )
+        }
+
+        // Keep any messages created locally during the initial fetch
+        for (const localMsg of prev) {
+          if (localSessionMsgIdsRef.current.has(localMsg.id) && !mergedById.has(localMsg.id)) {
+            mergedById.set(localMsg.id, localMsg)
+          }
+        }
+
+        return Array.from(mergedById.values())
+          .sort((a, b) => a.timestamp - b.timestamp || a.id.localeCompare(b.id))
+          .slice(-MAX_STORED_MESSAGES)
+      })
+    })
+
+    const unsubscribe = subscribeToMemoryChanges({
+      onInsert: (incoming) => {
+        setMessages((prev) => {
+          if (prev.some((m) => m.id === incoming.id)) return prev
+          return [...prev, incoming]
+            .sort((a, b) => a.timestamp - b.timestamp || a.id.localeCompare(b.id))
+            .slice(-MAX_STORED_MESSAGES)
+        })
+      },
+      onDelete: (deletedId) => {
+        localSessionMsgIdsRef.current.delete(deletedId)
+        setMessages((prev) => {
+          if (!prev.some((m) => m.id === deletedId)) return prev
+          return prev.filter((m) => m.id !== deletedId)
+        })
+      },
+    })
+
+    return () => {
+      active = false
+      unsubscribe()
+    }
+  }, [])
 
   useEffect(() => {
     googleSessionRef.current = googleSession
@@ -1064,7 +1156,7 @@ export function useUltronEngine() {
           timestamp: Date.now(),
           action: localSite.action,
         }
-        setMessages((prev) => [...prev, userMessage, modelMessage].slice(-MAX_STORED_MESSAGES))
+        appendMessages([userMessage, modelMessage])
 
         notifyComplete({
           status: 'done',
@@ -1117,7 +1209,7 @@ export function useUltronEngine() {
         text: prompt,
         timestamp: Date.now(),
       }
-      setMessages((prev) => [...prev, userMessage].slice(-MAX_STORED_MESSAGES))
+      appendMessages([userMessage])
 
       try {
         // Deterministic Gmail tool routing for English, Hinglish, and Hindi email queries
@@ -1139,7 +1231,7 @@ export function useUltronEngine() {
             resultData: googleResult.resultData,
             modelUsed: googleResult.modelUsed,
           }
-          setMessages((prev) => [...prev, modelMessage].slice(-MAX_STORED_MESSAGES))
+          appendMessages([modelMessage])
 
           notifyComplete({
             status: 'done',
@@ -1260,7 +1352,7 @@ export function useUltronEngine() {
           resultData,
           modelUsed: finalModelUsed,
         }
-        setMessages((prev) => [...prev, modelMessage].slice(-MAX_STORED_MESSAGES))
+        appendMessages([modelMessage])
 
         notifyComplete({
           status: 'done',
@@ -1337,7 +1429,16 @@ export function useUltronEngine() {
         }
       }
     },
-    [executeAction, pushToast, runGoogleAction, runNoteAction, scheduleWakeRestart, stopBargeInListener, stopWakeListener],
+    [
+      appendMessages,
+      executeAction,
+      pushToast,
+      runGoogleAction,
+      runNoteAction,
+      scheduleWakeRestart,
+      stopBargeInListener,
+      stopWakeListener,
+    ],
   )
 
   const startCommandListener = useCallback(() => {
@@ -1878,12 +1979,19 @@ export function useUltronEngine() {
   }, [pushToast])
 
   const handleClearMemory = useCallback(() => {
+    memoryEpochRef.current += 1
+    localSessionMsgIdsRef.current.clear()
     clearMessages()
     setMessages([])
+    if (isSupabaseConfigured) {
+      void clearRemoteMemory()
+    }
     pushToast({
       kind: 'success',
       title: 'Memory Cleared',
-      message: 'Conversation history removed from localStorage.',
+      message: isSupabaseConfigured
+        ? 'Conversation history cleared locally and synced via Supabase.'
+        : 'Conversation history removed from localStorage.',
       durationMs: 3200,
     })
   }, [pushToast])
@@ -2154,7 +2262,7 @@ export function useUltronEngine() {
         resultData: googleResult.resultData,
         modelUsed: googleResult.modelUsed,
       }
-      setMessages((prev) => [...prev, modelMessage].slice(-MAX_STORED_MESSAGES))
+      appendMessages([modelMessage])
 
       stateRef.current = 'SPEAKING'
       setAssistantState('SPEAKING')
@@ -2175,7 +2283,7 @@ export function useUltronEngine() {
         scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
       }
     }
-  }, [pushToast, runGoogleAction, scheduleWakeRestart, stopCommandListener, stopWakeListener])
+  }, [appendMessages, pushToast, runGoogleAction, scheduleWakeRestart, stopCommandListener, stopWakeListener])
 
   const toggleTimerPause = useCallback((id: string) => {
     setTimers((prev) =>

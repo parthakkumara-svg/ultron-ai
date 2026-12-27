@@ -55,7 +55,12 @@ from PyQt6.QtGui import (
     QPen,
     QRadialGradient,
 )
-from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
+from PyQt6.QtWebEngineCore import (
+    QWebEnginePage,
+    QWebEngineProfile,
+    QWebEngineScript,
+    QWebEngineSettings,
+)
 from PyQt6.QtWebEngineWidgets import QWebEngineView
 from PyQt6.QtWidgets import (
     QApplication,
@@ -759,9 +764,50 @@ class MiniChatWindow(QWidget):
         self._profile.setPersistentCookiesPolicy(
             QWebEngineProfile.PersistentCookiesPolicy.ForcePersistentCookies
         )
+        base_ua = self._profile.httpUserAgent()
+        if "UltronOrb" not in base_ua:
+            self._profile.setHttpUserAgent(f"{base_ua} UltronOrb/1.0")
+
+        # Hard-disable Chromium's SpeechRecognition API before ANY page script runs:
+        # QtWebEngine lacks the media.mojom.SpeechRecognizer Mojo binder, so calling it
+        # terminates the renderer process (IPC bad message reason 123).
+        orb_guard_script = QWebEngineScript()
+        orb_guard_script.setName("ultron_orb_disable_web_speech")
+        orb_guard_script.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
+        orb_guard_script.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
+        orb_guard_script.setRunsOnSubFrames(True)
+        orb_guard_script.setSourceCode(
+            """
+            (() => {
+              try {
+                Object.defineProperty(window, '__ULTRON_DESKTOP_ORB__', {
+                  value: true,
+                  writable: false,
+                  configurable: false,
+                });
+              } catch (_) {
+                window.__ULTRON_DESKTOP_ORB__ = true;
+              }
+              for (const prop of ['SpeechRecognition', 'webkitSpeechRecognition']) {
+                try {
+                  Object.defineProperty(window, prop, {
+                    value: undefined,
+                    writable: false,
+                    configurable: false,
+                  });
+                } catch (_) {
+                  try { window[prop] = undefined; } catch (__) {}
+                }
+              }
+            })();
+            """
+        )
+        self._profile.scripts().insert(orb_guard_script)
+        self._crash_times: list[float] = []
 
         self._page = UltronWebPage(self._profile, self)
         self._page.setAudioMuted(False)
+        self._page.renderProcessTerminated.connect(self._on_render_process_terminated)
         self._view = QWebEngineView(self)
         self._view.setPage(self._page)
         self._view.setStyleSheet(
@@ -792,7 +838,7 @@ class MiniChatWindow(QWidget):
         self._ready_timer.setInterval(350)
         self._ready_timer.timeout.connect(self._check_bridge_ready)
 
-        logger.info("Mini Chat initialized in lazy-load mode (PlaybackRequiresUserGesture=False).")
+        logger.info("Mini Chat initialized (UltronOrb/1.0, Web Speech disabled, PlaybackRequiresUserGesture=False).")
 
     def _ensure_loaded(self) -> None:
         if self._load_started:
@@ -1028,6 +1074,54 @@ class MiniChatWindow(QWidget):
         self._dragging = False
         super().mouseReleaseEvent(event)
 
+    def _on_render_process_terminated(
+        self,
+        status: QWebEnginePage.RenderProcessTerminationStatus,
+        exit_code: int,
+    ) -> None:
+        logger.error(
+            "QWebEngine render process terminated (status=%s, exit_code=%s). Resetting orb state.",
+            status,
+            exit_code,
+        )
+        self._bridge_ready = False
+        self._page_loaded = False
+        self._ready_timer.stop()
+        self._status_dot.setStyleSheet("color: #ff2c48; background: transparent; font-size: 9pt; border: none;")
+
+        # Unblock any waiting request/speech immediately so the orb never freezes on Thinking...
+        if self._pending_query:
+            pending_id, _ = self._pending_query
+            self._pending_query = None
+            self._finish_request(
+                pending_id,
+                {
+                    "status": "error",
+                    "reply": "Web engine restart ho raha hai boss. Ek second baad dobara bolo.",
+                    "hasGeminiKey": True,
+                },
+            )
+        elif self._active_req_id:
+            self._finish_request(
+                self._active_req_id,
+                {
+                    "status": "error",
+                    "reply": "Web engine restart ho raha hai boss. Ek second baad dobara bolo.",
+                    "hasGeminiKey": True,
+                },
+            )
+        if self._speech_req_id:
+            self._finish_speech(self._speech_req_id)
+
+        # Auto-reload safely (capped at 3 attempts per 60s to avoid crash loops)
+        now = time.monotonic()
+        self._crash_times = [t for t in self._crash_times if (now - t) < 60.0]
+        if len(self._crash_times) < 3:
+            self._crash_times.append(now)
+            QTimer.singleShot(900, self.reload_app)
+        else:
+            logger.error("Too many renderer crashes in 60s; skipping automatic reload.")
+
     def _on_load_finished(self, ok: bool) -> None:
         self._page_loaded = ok
         if not ok:
@@ -1037,7 +1131,7 @@ class MiniChatWindow(QWidget):
             if self._pending_query:
                 req_id, _ = self._pending_query
                 self._pending_query = None
-                self.bridge_completed.emit(
+                self._finish_request(
                     req_id,
                     {
                         "status": "error",

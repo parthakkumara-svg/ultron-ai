@@ -40,8 +40,22 @@ export interface SpeechRecognitionInstance {
 
 type SpeechRecognitionConstructor = new () => SpeechRecognitionInstance
 
+/**
+ * Returns true when running inside the PyQt6 QWebEngineView desktop orb
+ * (voice-lock/overlay.py), where Chromium lacks the media.mojom.SpeechRecognizer
+ * Mojo binder and calling SpeechRecognition crashes the renderer process.
+ */
+export function isDesktopOrbEnv(): boolean {
+  if (typeof window === 'undefined') return false
+  const w = window as unknown as { __ULTRON_DESKTOP_ORB__?: boolean }
+  if (w.__ULTRON_DESKTOP_ORB__) return true
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : ''
+  return /UltronOrb|QtWebEngine/i.test(ua)
+}
+
 export function getSpeechRecognitionCtor(): SpeechRecognitionConstructor | null {
   if (typeof window === 'undefined') return null
+  if (isDesktopOrbEnv()) return null
   const w = window as unknown as {
     SpeechRecognition?: SpeechRecognitionConstructor
     webkitSpeechRecognition?: SpeechRecognitionConstructor

@@ -25,6 +25,7 @@ import { sfxEngine } from '../services/sfx'
 import { matchLocalSiteIntent, type LocalSiteIntent } from '../services/siteOpener'
 import {
   getSpeechRecognitionCtor,
+  isDesktopOrbEnv,
   isSpeechRecognitionSupported,
   mapSpeechError,
   matchStopInterrupt,
@@ -1483,10 +1484,15 @@ export function useUltronEngine() {
   const startCommandListener = useCallback(() => {
     const Ctor = getSpeechRecognitionCtor()
     if (!Ctor) {
-      const msg =
-        'Speech recognition is not supported in this browser. Use Chrome/Edge or type inside the Conversation drawer.'
+      const msg = isDesktopOrbEnv()
+        ? 'Use the ULTRON desktop orb mic (click the orb or say "Jaago"). Browser speech recognition is disabled inside QtWebEngine.'
+        : 'Speech recognition is not supported in this browser. Use Chrome/Edge or type inside the Conversation drawer.'
       setInlineError(msg)
-      pushToast({ kind: 'warning', title: 'Voice Input Unavailable', message: msg })
+      pushToast({
+        kind: isDesktopOrbEnv() ? 'info' : 'warning',
+        title: isDesktopOrbEnv() ? 'Use Desktop Orb Mic' : 'Voice Input Unavailable',
+        message: msg,
+      })
       stateRef.current = 'IDLE'
       setAssistantState('IDLE')
       return

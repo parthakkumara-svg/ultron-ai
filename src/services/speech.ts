@@ -71,9 +71,15 @@ export function mapSpeechError(errorCode: string): string | null {
   }
 }
 
+export const WAKE_WORD_VARIANTS = ['jaago', 'jago', 'jagu', 'jaagu', 'जागो'] as const
+
 const WAKE_WORD_PATTERNS = [
-  /\b(?:ultron|altron|oltron|ultran|eltron|ultro)\b[,.!?\s]*/i,
-  /\b(?:hey|hay|hi|hello|ok|okay|yo|oye|sun|suno)\s*[,.]?\s*(?:ultron|altron|oltron|ultran|eltron|ultro)\b[,.!?\s]*/i,
+  // Latin variants with optional greeting prefix (e.g., "hey jaago", "ok jago", "ultron jaago")
+  /\b(?:hey|hay|hi|hello|ok|okay|yo|oye|are|arre|sun|suno|ultron|altron)\s*[,.]?\s*(?:jaago|jago|jagu|jaagu)\b[,.!?\s]*/i,
+  // Standalone Latin variants
+  /\b(?:jaago|jago|jagu|jaagu)\b[,.!?\s]*/i,
+  // Devanagari variant with Unicode-safe boundaries (\b does not match Devanagari script)
+  /(?:^|[\s,.;:!?।])(?:अरे\s+|ओये\s+|सुनो\s+|हे\s+)?(?:जागो)(?=$|[\s,.;:!?।])[,.!?।\s]*/u,
 ]
 
 export interface WakeMatchResult {
@@ -82,7 +88,8 @@ export interface WakeMatchResult {
 }
 
 /**
- * Case-insensitive fuzzy matcher for the "Ultron" wake word.
+ * Case-insensitive fuzzy matcher for the "Jaago" wake word
+ * including Indian accent & Hindi phonetic variants.
  * Returns any trailing command spoken in the same breath.
  */
 export function matchWakeWord(transcript: string): WakeMatchResult {
@@ -94,7 +101,7 @@ export function matchWakeWord(transcript: string): WakeMatchResult {
     if (match && match.index !== undefined) {
       const trailing = clean
         .slice(match.index + match[0].length)
-        .replace(/^[,.\-–—:;!\s]+/, '')
+        .replace(/^[,.\-–—:;!।\s]+/, '')
         .trim()
       return {
         matched: true,
@@ -107,7 +114,7 @@ export function matchWakeWord(transcript: string): WakeMatchResult {
 }
 
 const STOP_INTERRUPT_PATTERN =
-  /^(?:(?:hey|hay|ok|okay)\s+)?(?:ultron|altron|oltron)?[,.!\s]*(?:stop|chup|quiet|ruko|bas|shut\s*up|be\s*quiet|stop\s+speaking|chup\s+ho\s*jao|chup\s+karo|bas\s+karo|shant)[.!?]*$/i
+  /^(?:(?:hey|hay|ok|okay)\s+)?(?:jaago|jago|jagu|jaagu|जागो|ultron|altron|oltron)?[,.!\s]*(?:stop|chup|quiet|ruko|bas|shut\s*up|be\s*quiet|stop\s+speaking|chup\s+ho\s*jao|chup\s+karo|bas\s+karo|shant)[.!?।]*$/iu
 
 /**
  * Matches short standalone interrupt commands ("Stop", "Chup", "Quiet", etc.)

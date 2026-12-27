@@ -121,7 +121,7 @@ export const MicControls: React.FC<MicControlsProps> = ({
         ) : (
           <p className="font-mono text-[10px] tracking-[0.2em] text-white/32 uppercase select-none">
             {wakeStatus === 'armed'
-              ? 'Say “Ultron” · Space · Ctrl+Shift+U'
+              ? 'Say “Jaago” · Space · Ctrl+Shift+U'
               : 'Space · Ctrl+Shift+U'}
           </p>
         )}

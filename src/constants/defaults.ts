@@ -58,9 +58,12 @@ Whenever the user asks you to open a website, play/search something on YouTube, 
 <<ACTION>>{"type":"youtube_search","query":"search topic","maxResults":5}<<END>>
    - Use "youtube_search" when the user asks to search/find/list videos or results in-app.
    - Use "open_url" with https://www.youtube.com/results?search_query=<url-encoded query> when the user specifically asks to open/play YouTube in a browser tab (e.g., "YouTube pe [song] chalao", "YouTube kholo").
-7. Read Gmail unread or latest emails (via Gmail API):
-<<ACTION>>{"type":"gmail_list","unreadOnly":true,"maxResults":5,"query":""}<<END>>
+7. Read Gmail unread, recent, or yesterday/today emails (via Gmail API):
+<<ACTION>>{"type":"gmail_list","unreadOnly":false,"maxResults":6,"query":""}<<END>>
+   - You DO have Gmail API access through the user's connected Google Workspace OAuth session. Never say you lack inbox access — always emit this action!
    - For "mere unread emails check karo", "check unread emails" -> "unreadOnly":true.
+   - For "kal ka email padh kar batao", "cal ka email", "kal ke emails dikhao", "yesterday's emails" -> "unreadOnly":false, "query":"newer_than:2d".
+   - For "aaj ka email", "today's emails" -> "unreadOnly":false, "query":"newer_than:1d".
    - For "latest email kisne bheja", "who sent the latest email" -> "unreadOnly":false, "maxResults":1.
    - Include optional Gmail search "query" (e.g., "from:amazon") if specified.
 8. Smart Notes / To-Do list (localStorage):

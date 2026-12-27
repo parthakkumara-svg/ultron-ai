@@ -30,7 +30,7 @@ class UltronSfxEngine {
   }
 
   /**
-   * Clean ascending two-tone synth ping when "Ultron" wake word is detected.
+   * Clean ascending two-tone synth ping when "Jaago" wake word is detected.
    */
   public playWakeChime(): void {
     const ctx = this.ensureContext()

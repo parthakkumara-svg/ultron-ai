@@ -214,7 +214,7 @@ export function mapGoogleHttpError(
     lower.includes('unauthenticated')
   ) {
     return new GoogleApiError(
-      'Your Google session expired. Open Settings and click Sign in with Google again.',
+      'Your Google Workspace session expired (HTTP 401). Open Settings → Integrations → Google Workspace and click Sign in with Google again.',
       status,
       true,
     )

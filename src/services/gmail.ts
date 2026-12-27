@@ -200,3 +200,85 @@ export async function listGmailMessages(
     spokenSummary: `${heading} ${spokenPreview}${extra}`,
   }
 }
+
+const GMAIL_NOUN_REGEX = /\b(?:emails?|mails?|inbox|gmail)\b|(?:ईमेल|मेल|इनबॉक्स)/iu
+const GMAIL_ACTION_REGEX =
+  /\b(?:padh\w*|parh\w*|read|batao|bata|check|dikhao|dikha|show|list|fetch|get|summari[sz]e|summary|kisne|kya\s+aaya|aaye|aaya|who\s+sent|what\s+emails?|any\s+emails?|unread|latest|recent|last|yesterday|today|kal\s*ka|kal\s*ke|kal\s*ki|cal\s*ka|cal\s*ke|cal\s*ki|aaj\s*ka|aaj\s*ke|aaj\s*ki|abhi|naya|naye)\b|(?:पढ़\w*|बताओ|बता|दिखाओ|चेक|कल|आज|नए|नया|किसने)/iu
+const GMAIL_NON_READ_GUARD_REGEX =
+  /\b(?:note\s+likho|add\s+(?:a\s+)?note|reminder|timer|pomodoro|countdown|alarm|calendar\s+event|schedule\s+(?:a\s+)?meeting|youtube\s+pe|google\s+pe|search\s+.*\s+on\s+(?:youtube|google|amazon|flipkart|wikipedia))\b/i
+const GMAIL_BARE_OPEN_REGEX =
+  /^(?:hey\s+|ok\s+|jaago\s+|jago\s+|ultron\s+)?(?:open\s+|launch\s+|go\s+to\s+|visit\s+)?(?:gmail|mail|inbox)(?:\s+(?:kholo|khol\s+do|open\s+karo|open|app|website|site))?[.!?।]*$/i
+
+export type GmailListAction = Extract<
+  import('../types/ultron').UltronAction,
+  { type: 'gmail_list' }
+>
+
+/**
+ * Deterministically routes English, Hinglish, and Hindi email reading requests
+ * (e.g., "Mera email padh kar batao cal ka", "kal ke emails dikhao", "check unread emails")
+ * straight to the Gmail API instead of letting Gemini hallucinate lack of inbox access.
+ */
+export function matchLocalGmailIntent(rawInput: string): GmailListAction | null {
+  const prompt = rawInput.trim().replace(/\s+/g, ' ')
+  if (!prompt || prompt.length > 180) return null
+  if (GMAIL_NON_READ_GUARD_REGEX.test(prompt)) return null
+  if (GMAIL_BARE_OPEN_REGEX.test(prompt)) return null
+  if (!GMAIL_NOUN_REGEX.test(prompt)) return null
+  if (!GMAIL_ACTION_REGEX.test(prompt)) return null
+
+  const lower = prompt.toLowerCase()
+  const isYesterday = /\b(?:kal|cal|yesterday)\b|कल/iu.test(lower)
+  const isToday = /\b(?:aaj|today)\b|आज/iu.test(lower)
+  const wantsUnread = /\b(?:unread|bin\s*padh\w*|unopened)\b/i.test(lower)
+  const wantsSingleLatest =
+    /\b(?:latest|last)\s+(?:email|mail)\b|\bkisne\s+bheja\b|\bwho\s+sent\b/i.test(lower) &&
+    !/\b(?:emails|mails)\b/i.test(lower)
+
+  const queryParts: string[] = []
+  if (isYesterday) {
+    // Covers yesterday + today cleanly across timezone offsets
+    queryParts.push('newer_than:2d')
+  } else if (isToday) {
+    queryParts.push('newer_than:1d')
+  }
+
+  // Optional sender filter: "from amazon" / "emails from github"
+  const fromMatch = prompt.match(/\bfrom\s+([a-z0-9@._-]{2,40})\b/i)
+  if (fromMatch?.[1]) {
+    queryParts.push(`from:${fromMatch[1].trim()}`)
+  }
+
+  return {
+    type: 'gmail_list',
+    unreadOnly: wantsUnread,
+    maxResults: wantsSingleLatest ? 1 : isYesterday || isToday ? 6 : 5,
+    query: queryParts.length > 0 ? queryParts.join(' ') : undefined,
+  }
+}
+
+/**
+ * Formats fetched Gmail metadata so Gemini can deliver a natural spoken summary
+ * strictly grounded in real inbox data.
+ */
+export function formatEmailsForGemini(
+  emails: GmailMessageItem[],
+  userPrompt: string,
+  filterLabel?: string,
+): string {
+  const rows = emails
+    .map((e, i) => {
+      const status = e.isUnread ? 'Unread' : 'Read'
+      const dateStr = e.date ? ` | Date: ${e.date}` : ''
+      const snippetStr = e.snippet ? ` | Snippet: ${e.snippet}` : ''
+      return `${i + 1}. [${status}] From: ${e.from} | Subject: ${e.subject}${dateStr}${snippetStr}`
+    })
+    .join('\n')
+
+  return [
+    `The user asked: "${userPrompt}"`,
+    `Here are the REAL emails just fetched from the user's connected Gmail inbox${filterLabel ? ` (filter: ${filterLabel})` : ''}:`,
+    rows,
+    'Summarize these real emails concisely in 2-4 crisp natural spoken sentences matching the active language mode (Hinglish / English / Hindi). Mention who sent them and what they are about. Do NOT emit any <<ACTION>> tag, do NOT use markdown or emojis, and do NOT invent details not listed above.',
+  ].join('\n\n')
+}

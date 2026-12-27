@@ -638,7 +638,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     <div className="flex items-center justify-between rounded-2xl border border-white/8 bg-white/[0.025] px-4 py-3.5">
                       <div className="pr-3">
                         <div className="text-xs font-semibold text-white/90">
-                          Wake Word (“Ultron”)
+                          Wake Word (“Jaago”)
                         </div>
                         <div className="mt-0.5 text-[11px] text-white/45">
                           {wakeStatus === 'armed'
@@ -894,7 +894,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     <div className="pr-4">
                       <div className="text-xs font-semibold text-white/90">Voiceprint Lock</div>
                       <div className="mt-0.5 text-[11px] text-white/45">
-                        Verify owner voiceprint (`owner.npy`) when the “Ultron” wake word triggers
+                        Verify owner voiceprint (<span className="font-mono text-white/60">owner.npy</span>) when the “Jaago” wake word triggers
                       </div>
                     </div>
                     <button

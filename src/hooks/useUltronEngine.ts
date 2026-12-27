@@ -7,7 +7,11 @@ import {
 } from '../constants/defaults'
 import { parseGeminiResponse } from '../services/actionParser'
 import { GeminiError, generateUltronReply } from '../services/gemini'
-import { listGmailMessages } from '../services/gmail'
+import {
+  formatEmailsForGemini,
+  listGmailMessages,
+  matchLocalGmailIntent,
+} from '../services/gmail'
 import {
   consumeGoogleOAuthRedirect,
   GoogleApiError,
@@ -646,18 +650,31 @@ export function useUltronEngine() {
             | 'gmail_list'
         }
       >,
-    ): Promise<{ spokenText: string; resultData?: ActionResultData }> => {
+      userPrompt?: string,
+      signal?: AbortSignal,
+    ): Promise<{ spokenText: string; resultData?: ActionResultData; modelUsed?: string }> => {
       const session = googleSessionRef.current
+      const lang = settingsRef.current.languageMode
       if (!isSessionValid(session)) {
         if (session) {
           setGoogleSession(null)
         }
-        const message = settingsRef.current.googleClientId.trim()
-          ? 'Your Google session is disconnected or expired. Open Settings and click Sign in with Google.'
-          : 'Google is not connected yet. Open Settings, enter your Google Client ID, and click Sign in with Google.'
+        const hasClientId = Boolean(settingsRef.current.googleClientId.trim())
+        const message =
+          lang === 'hinglish'
+            ? hasClientId
+              ? 'Google Workspace session expired ya disconnected hai boss. Settings → Integrations → Google Workspace mein jaake dobara Sign in with Google karo.'
+              : 'Google Workspace abhi connected nahi hai boss. Settings → Integrations → Google Workspace mein Client ID daal kar Sign in with Google karo.'
+            : lang === 'hindi'
+              ? hasClientId
+                ? 'आपका Google Workspace सेशन समाप्त या डिस्कनेक्ट हो गया है। Settings → Integrations → Google Workspace में फिर से साइन इन करें।'
+                : 'Google Workspace अभी कनेक्ट नहीं है। Settings → Integrations → Google Workspace में Client ID डालकर साइन इन करें।'
+              : hasClientId
+                ? 'Your Google Workspace session is disconnected or expired. Open Settings → Integrations → Google Workspace and click Sign in with Google again.'
+                : 'Google Workspace is not connected yet. Open Settings → Integrations → Google Workspace, enter your Client ID, and click Sign in with Google.'
         pushToast({
           kind: 'warning',
-          title: 'Google Sign-In Required',
+          title: 'Google Reconnect Required',
           message,
           durationMs: 7500,
         })
@@ -722,7 +739,9 @@ export function useUltronEngine() {
         if (action.type === 'gmail_list') {
           if (!hasGoogleScope(session, 'https://www.googleapis.com/auth/gmail.readonly')) {
             const reauthMsg =
-              'Gmail access is not granted on your current Google session. Open Settings, sign out, and sign in again to enable Gmail.'
+              lang === 'hinglish'
+                ? 'Gmail read-only permission missing hai boss. Settings → Integrations → Google Workspace mein Sign out karke dobara Sign in with Google karo.'
+                : 'Gmail access is not granted on your current Google Workspace session. Open Settings → Integrations → Google Workspace, sign out, and sign in again to enable Gmail.'
             setGoogleAuthError(reauthMsg)
             pushToast({
               kind: 'warning',
@@ -738,21 +757,77 @@ export function useUltronEngine() {
             maxResults: action.maxResults,
             query: action.query,
           })
+
           if (emails.length > 0) {
             pushToast({
               kind: 'info',
               title: action.unreadOnly
                 ? `${emails.length} Unread Email${emails.length === 1 ? '' : 's'}`
-                : 'Latest Gmail Message',
+                : action.query?.includes('newer_than:2d')
+                  ? `${emails.length} Recent Email${emails.length === 1 ? '' : 's'}`
+                  : action.maxResults === 1
+                    ? 'Latest Gmail Message'
+                    : `${emails.length} Gmail Message${emails.length === 1 ? '' : 's'}`,
               message: `${emails[0].from}: ${emails[0].subject}`,
               actionLabel: 'Open in Gmail',
               actionUrl: emails[0].gmailUrl,
               durationMs: 8500,
             })
+
+            // Summarize real fetched emails naturally with Gemini in Hinglish / English / Hindi
+            if (settingsRef.current.geminiApiKey.trim()) {
+              try {
+                const emailContext = formatEmailsForGemini(
+                  emails,
+                  userPrompt || 'Summarize my recent emails',
+                  action.query || (action.unreadOnly ? 'unread' : 'recent'),
+                )
+                const summaryRes = await generateUltronReply(
+                  emailContext,
+                  [],
+                  settingsRef.current,
+                  signal,
+                )
+                const cleanSummary = parseGeminiResponse(summaryRes.rawText)
+                if (cleanSummary.speechText) {
+                  return {
+                    spokenText: cleanSummary.speechText,
+                    resultData: { kind: 'gmail_messages', emails },
+                    modelUsed: summaryRes.modelUsed,
+                  }
+                }
+              } catch (summaryErr) {
+                if (signal?.aborted) {
+                  throw summaryErr
+                }
+                console.warn(
+                  '[ULTRON Gmail] Gemini summary failed, falling back to structured summary:',
+                  summaryErr,
+                )
+              }
+            }
+
+            return {
+              spokenText: spokenSummary,
+              resultData: { kind: 'gmail_messages', emails },
+            }
           }
+
+          // Natural empty-result message in active language mode
+          const emptyReply =
+            lang === 'hinglish'
+              ? action.unreadOnly
+                ? 'Inbox bilkul clean hai boss — koi unread emails nahi hain.'
+                : action.query?.includes('newer_than:2d')
+                  ? 'Kal ya aaj ke koi emails nahi mile boss.'
+                  : action.query?.includes('newer_than:1d')
+                    ? 'Aaj ka koi naya email nahi mila boss.'
+                    : spokenSummary
+              : spokenSummary
+
           return {
-            spokenText: spokenSummary,
-            resultData: { kind: 'gmail_messages', emails },
+            spokenText: emptyReply,
+            resultData: { kind: 'gmail_messages', emails: [] },
           }
         }
 
@@ -781,13 +856,17 @@ export function useUltronEngine() {
             setGoogleSession(null)
             setGoogleAuthError(err.userMessage)
           }
+          const reconnectText =
+            err.needsReauth && lang === 'hinglish'
+              ? 'Google Workspace token expire ho gaya hai boss (HTTP 401). Settings → Integrations → Google Workspace mein dobara Sign in with Google karo.'
+              : err.userMessage
           pushToast({
-            kind: 'error',
-            title: 'Google API Error',
-            message: err.userMessage,
+            kind: err.needsReauth ? 'warning' : 'error',
+            title: err.needsReauth ? 'Google Reconnect Required' : 'Google API Error',
+            message: reconnectText,
             durationMs: 7500,
           })
-          return { spokenText: err.userMessage }
+          return { spokenText: reconnectText }
         }
         const fallback =
           err instanceof Error ? err.message : 'Could not complete the Google API request.'
@@ -979,6 +1058,43 @@ export function useUltronEngine() {
       setMessages((prev) => [...prev, userMessage].slice(-MAX_STORED_MESSAGES))
 
       try {
+        // Deterministic Gmail tool routing for English, Hinglish, and Hindi email queries
+        // (e.g., "Mera email padh kar batao cal ka", "kal ke emails dikhao", "unread emails")
+        const localGmail = matchLocalGmailIntent(prompt)
+        if (localGmail) {
+          const googleResult = await runGoogleAction(localGmail, prompt, abortController.signal)
+          if (myTurnId !== turnIdRef.current) return
+
+          const modelMessage: ChatMessage = {
+            id: makeId('msg-m'),
+            role: 'model',
+            text: googleResult.spokenText,
+            timestamp: Date.now(),
+            action: localGmail,
+            resultData: googleResult.resultData,
+            modelUsed: googleResult.modelUsed,
+          }
+          setMessages((prev) => [...prev, modelMessage].slice(-MAX_STORED_MESSAGES))
+
+          stateRef.current = 'SPEAKING'
+          setAssistantState('SPEAKING')
+          setLiveTranscript('')
+
+          await ttsEngine.speak({
+            text: googleResult.spokenText,
+            settings: settingsRef.current,
+            onFallbackNotice: (title, message) => {
+              pushToast({
+                kind: 'warning',
+                title,
+                message,
+                durationMs: 6500,
+              })
+            },
+          })
+          return
+        }
+
         const result = await generateUltronReply(
           prompt,
           priorHistory,
@@ -1017,6 +1133,7 @@ export function useUltronEngine() {
         let finalDisplayText = parsed.displayText
         let finalSpeechText = parsed.speechText
         let resultData: ActionResultData | undefined
+        let finalModelUsed = result.modelUsed
 
         if (parsed.action) {
           if (
@@ -1026,11 +1143,18 @@ export function useUltronEngine() {
             parsed.action.type === 'youtube_search' ||
             parsed.action.type === 'gmail_list'
           ) {
-            const googleResult = await runGoogleAction(parsed.action)
+            const googleResult = await runGoogleAction(
+              parsed.action,
+              prompt,
+              abortController.signal,
+            )
             if (myTurnId !== turnIdRef.current) return
             finalDisplayText = googleResult.spokenText
             finalSpeechText = googleResult.spokenText
             resultData = googleResult.resultData
+            if (googleResult.modelUsed) {
+              finalModelUsed = googleResult.modelUsed
+            }
           } else if (
             parsed.action.type === 'note_add' ||
             parsed.action.type === 'note_list' ||
@@ -1054,7 +1178,7 @@ export function useUltronEngine() {
           timestamp: Date.now(),
           action: parsed.action ?? undefined,
           resultData,
-          modelUsed: result.modelUsed,
+          modelUsed: finalModelUsed,
         }
         setMessages((prev) => [...prev, modelMessage].slice(-MAX_STORED_MESSAGES))
 
@@ -1911,11 +2035,14 @@ export function useUltronEngine() {
     setAssistantState('THINKING')
 
     try {
-      const googleResult = await runGoogleAction({
-        type: 'gmail_list',
-        unreadOnly: true,
-        maxResults: 5,
-      })
+      const googleResult = await runGoogleAction(
+        {
+          type: 'gmail_list',
+          unreadOnly: true,
+          maxResults: 5,
+        },
+        'Check my unread emails',
+      )
       if (myTurnId !== turnIdRef.current) return
 
       const modelMessage: ChatMessage = {
@@ -1925,6 +2052,7 @@ export function useUltronEngine() {
         timestamp: Date.now(),
         action: { type: 'gmail_list', unreadOnly: true, maxResults: 5 },
         resultData: googleResult.resultData,
+        modelUsed: googleResult.modelUsed,
       }
       setMessages((prev) => [...prev, modelMessage].slice(-MAX_STORED_MESSAGES))
 
@@ -2029,7 +2157,7 @@ export function useUltronEngine() {
     voiceLockAbortRef.current = abortController
 
     setVoiceLockEnrolling(true)
-    setLiveTranscript('Speak "Ultron" clearly for each sample...')
+    setLiveTranscript('Speak "Jaago" clearly for each sample...')
 
     try {
       const clips: Blob[] = []
@@ -2043,7 +2171,7 @@ export function useUltronEngine() {
         pushToast({
           kind: 'info',
           title: `Sample ${i}/${VOICE_LOCK_ENROLL_SAMPLES}`,
-          message: 'Say "Ultron" clearly now (2.5 seconds)...',
+          message: 'Say "Jaago" clearly now (2.5 seconds)...',
           durationMs: VOICE_LOCK_ENROLL_CLIP_MS,
         })
         const clip = await recordWavClip(VOICE_LOCK_ENROLL_CLIP_MS, {

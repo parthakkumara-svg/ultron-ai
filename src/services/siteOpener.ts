@@ -388,7 +388,11 @@ function shouldDeferToApiOrAi(prompt: string): boolean {
   if (
     /\b(?:timer|pomodoro|countdown|alarm)\b/.test(lower) ||
     /\b(?:channel\s+stats|subscribers?|views?\s+count)\b/.test(lower) ||
-    /\b(?:unread|latest\s+email|inbox|check\s+(?:my\s+)?emails?|kisne\s+bheja)\b/.test(lower) ||
+    /\b(?:unread|latest\s+emails?|inbox|check\s+(?:my\s+)?emails?|kisne\s+bheja)\b/.test(lower) ||
+    (/\b(?:emails?|mails?|gmail|inbox)\b|ईमेल|मेल/iu.test(lower) &&
+      /\b(?:padh\w*|parh\w*|read|batao|bata|check|dikhao|dikha|show|list|summarize|summary|kal|cal|aaj|yesterday|today|unread|latest|recent|last|from)\b|पढ़|बताओ|दिखाओ|चेक|कल|आज/iu.test(
+        lower,
+      )) ||
     /\b(?:note\s+likho|add\s+(?:a\s+)?note|pending\s+notes|mark\s+.*done|clear\s+(?:all\s+)?notes|delete\s+(?:first|last|\d+)|todo\s+list)\b/.test(
       lower,
     ) ||

@@ -56,8 +56,8 @@ The server listens on `http://localhost:8765` (`http://127.0.0.1:8765`) with COR
 1. Keep `start.bat` running in the background.
 2. Open ULTRON → **Settings (⚙️)** → **VOICEPRINT LOCK**.
 3. Confirm status reads **ONLINE**.
-4. Click **Enroll Voice (3 Samples)** and say **"Ultron"** clearly during each 2.5-second recording.
-5. Toggle **Voiceprint Lock** ON. Now whenever the **"Ultron"** wake word triggers, ULTRON verifies your voiceprint before running the command.
+4. Click **Enroll Voice (3 Samples)** and say **"Jaago"** clearly during each 2.5-second recording.
+5. Toggle **Voiceprint Lock** ON. Now whenever the **"Jaago"** wake word triggers, ULTRON verifies your voiceprint before running the command.
 
 If the local server is closed/offline, ULTRON gracefully allows normal wake-word usage without errors.
 

@@ -1,4 +1,4 @@
-import type { LanguageMode, UltronAction } from '../types/ultron'
+import type { BrowserTarget, LanguageMode, UltronAction } from '../types/ultron'
 
 export interface LocalSiteIntent {
   action: Extract<UltronAction, { type: 'open_url' }>
@@ -329,20 +329,106 @@ const GOOGLE_SERVICE_PREFIXES = new Set([
   'earth',
 ])
 
+const BROWSER_DISPLAY_NAMES: Record<BrowserTarget, string> = {
+  chrome: 'Chrome',
+  edge: 'Edge',
+  firefox: 'Firefox',
+  brave: 'Brave',
+}
+
+const BROWSER_CLAUSE_PATTERNS: Array<{ regex: RegExp; browser: BrowserTarget }> = [
+  // Prefix: "edge mein ...", "microsoft edge me ...", "firefox pe ..."
+  {
+    regex: /^(?:microsoft\s+edge|ms\s+edge|edge)\s+(?:mein|me|me\s+se|pe|par)\s+(.+)$/i,
+    browser: 'edge',
+  },
+  {
+    regex: /^(?:mozilla\s+firefox|firefox|mozilla)\s+(?:mein|me|pe|par)\s+(.+)$/i,
+    browser: 'firefox',
+  },
+  {
+    regex: /^(?:brave(?:\s+browser)?)\s+(?:mein|me|pe|par)\s+(.+)$/i,
+    browser: 'brave',
+  },
+  {
+    regex: /^(?:google\s+chrome|chrome)\s+(?:mein|me|pe|par)\s+(.+)$/i,
+    browser: 'chrome',
+  },
+  // Suffix or mid-phrase: "... in edge", "... edge mein", "... edge mein kholo", "... using brave"
+  {
+    regex: /^(.+?)\s+(?:in|on|using|via|with)\s+(?:microsoft\s+edge|ms\s+edge|edge)(\s+(?:kholo|khol\s+do|open\s+karo|chalao|browser))?$/i,
+    browser: 'edge',
+  },
+  {
+    regex: /^(.+?)\s+(?:microsoft\s+edge|ms\s+edge|edge)\s+(?:mein|me|pe|par)(\s+(?:kholo|khol\s+do|open\s+karo|chalao|browser))?$/i,
+    browser: 'edge',
+  },
+  {
+    regex: /^(.+?)\s+(?:in|on|using|via|with)\s+(?:mozilla\s+firefox|firefox|mozilla)(\s+(?:kholo|khol\s+do|open\s+karo|chalao|browser))?$/i,
+    browser: 'firefox',
+  },
+  {
+    regex: /^(.+?)\s+(?:mozilla\s+firefox|firefox|mozilla)\s+(?:mein|me|pe|par)(\s+(?:kholo|khol\s+do|open\s+karo|chalao|browser))?$/i,
+    browser: 'firefox',
+  },
+  {
+    regex: /^(.+?)\s+(?:in|on|using|via|with)\s+(?:brave(?:\s+browser)?)(\s+(?:kholo|khol\s+do|open\s+karo|chalao|browser))?$/i,
+    browser: 'brave',
+  },
+  {
+    regex: /^(.+?)\s+(?:brave(?:\s+browser)?)\s+(?:mein|me|pe|par)(\s+(?:kholo|khol\s+do|open\s+karo|chalao|browser))?$/i,
+    browser: 'brave',
+  },
+  {
+    regex: /^(.+?)\s+(?:in|on|using|via|with)\s+(?:google\s+chrome|chrome)(\s+(?:kholo|khol\s+do|open\s+karo|chalao|browser))?$/i,
+    browser: 'chrome',
+  },
+  {
+    regex: /^(.+?)\s+(?:google\s+chrome|chrome)\s+(?:mein|me|pe|par)(\s+(?:kholo|khol\s+do|open\s+karo|chalao|browser))?$/i,
+    browser: 'chrome',
+  },
+]
+
+export function extractBrowserOverride(prompt: string): {
+  cleanedPrompt: string
+  browser?: BrowserTarget
+} {
+  const trimmed = prompt.trim()
+  for (const { regex, browser } of BROWSER_CLAUSE_PATTERNS) {
+    const match = trimmed.match(regex)
+    if (match?.[1]) {
+      const rest = `${match[1]}${match[2] ?? ''}`.replace(/\s+/g, ' ').trim()
+      if (rest) {
+        return { cleanedPrompt: rest, browser }
+      }
+    }
+  }
+  return { cleanedPrompt: trimmed }
+}
+
 function formatOpenCopy(
   label: string,
   lang: LanguageMode,
   isSearch = false,
+  browser?: BrowserTarget,
 ): { displayText: string; spokenText: string } {
+  const browserLabel = browser ? BROWSER_DISPLAY_NAMES[browser] : ''
   if (lang === 'hindi') {
-    const text = isSearch ? `${label} खोल रहा हूँ।` : `${label} खोल दिया है।`
+    const suffix = browserLabel ? ` (${browserLabel} में)` : ''
+    const text = isSearch
+      ? `${label}${suffix} खोल रहा हूँ।`
+      : `${label}${suffix} खोल दिया है।`
     return { displayText: text, spokenText: text }
   }
   if (lang === 'hinglish') {
-    const text = isSearch ? `${label} search open kar diya hai.` : `${label} open kar diya hai.`
+    const suffix = browserLabel ? ` ${browserLabel} में` : ''
+    const text = isSearch
+      ? `${label}${suffix} search open कर दिया है।`
+      : `${label}${suffix} open कर दिया है।`
     return { displayText: text, spokenText: text }
   }
-  const text = isSearch ? `Opening ${label}.` : `Opening ${label}.`
+  const suffix = browserLabel ? ` in ${browserLabel}` : ''
+  const text = `Opening ${label}${suffix}.`
   return { displayText: text, spokenText: text }
 }
 
@@ -549,6 +635,25 @@ function tryResolveDirectDomain(target: string): { url: string; label: string } 
   }
 }
 
+function attachBrowserOverride(
+  intent: LocalSiteIntent,
+  browser: BrowserTarget | undefined,
+  lang: LanguageMode,
+): LocalSiteIntent {
+  if (!browser) return intent
+  const isSearch = intent.source === 'in_site_search' || intent.source === 'google_search'
+  const copy = formatOpenCopy(intent.action.label, lang, isSearch, browser)
+  return {
+    ...intent,
+    action: {
+      ...intent.action,
+      browser,
+    },
+    displayText: copy.displayText,
+    spokenText: copy.spokenText,
+  }
+}
+
 /**
  * Fast local intent parser for universal site opening and in-site searches.
  * Returns null for ambiguous, multi-step, or Workspace/Notes/Timer commands so Gemini handles them.
@@ -557,14 +662,18 @@ export function matchLocalSiteIntent(
   rawInput: string,
   languageMode: LanguageMode = 'hinglish',
 ): LocalSiteIntent | null {
-  const prompt = normalizePrompt(rawInput)
-  if (!prompt || prompt.length > 140) return null
-  if (hasMultiTaskConnector(prompt)) return null
-  if (shouldDeferToApiOrAi(prompt)) return null
+  const normalized = normalizePrompt(rawInput)
+  if (!normalized || normalized.length > 140) return null
+  if (hasMultiTaskConnector(normalized)) return null
+  if (shouldDeferToApiOrAi(normalized)) return null
+
+  const { cleanedPrompt, browser } = extractBrowserOverride(normalized)
+  const prompt = cleanedPrompt.replace(/\s+browser\b/i, '').trim()
+  if (!prompt) return null
 
   // 1. Check in-site searches first (e.g., "youtube pe Arijit Singh search karo", "amazon pe earbuds dhundho")
   const searchIntent = tryMatchInSiteSearch(prompt, languageMode)
-  if (searchIntent) return searchIntent
+  if (searchIntent) return attachBrowserOverride(searchIntent, browser, languageMode)
 
   // 2. Match standalone bare domains (e.g., "github.com") or popular site names (e.g., "Instagram", "YouTube")
   //    without requiring "kholo" / "open" verbs, so typed/clicked opens stay synchronous inside user gestures.
@@ -572,9 +681,14 @@ export function matchLocalSiteIntent(
   if (bareCandidate) {
     const bareDomain = tryResolveDirectDomain(bareCandidate)
     if (bareDomain) {
-      const copy = formatOpenCopy(bareDomain.label, languageMode)
+      const copy = formatOpenCopy(bareDomain.label, languageMode, false, browser)
       return {
-        action: { type: 'open_url', url: bareDomain.url, label: bareDomain.label },
+        action: {
+          type: 'open_url',
+          url: bareDomain.url,
+          label: bareDomain.label,
+          ...(browser ? { browser } : {}),
+        },
         displayText: copy.displayText,
         spokenText: copy.spokenText,
         source: 'direct_domain',
@@ -583,9 +697,14 @@ export function matchLocalSiteIntent(
 
     const bareShortcut = SITE_SHORTCUTS[normalizeSiteKey(bareCandidate)]
     if (bareShortcut) {
-      const copy = formatOpenCopy(bareShortcut.label, languageMode)
+      const copy = formatOpenCopy(bareShortcut.label, languageMode, false, browser)
       return {
-        action: { type: 'open_url', url: bareShortcut.url, label: bareShortcut.label },
+        action: {
+          type: 'open_url',
+          url: bareShortcut.url,
+          label: bareShortcut.label,
+          ...(browser ? { browser } : {}),
+        },
         displayText: copy.displayText,
         spokenText: copy.spokenText,
         source: 'shortcut',
@@ -600,9 +719,14 @@ export function matchLocalSiteIntent(
   // 4. Direct domain or URL (e.g., github.com, wikipedia.org, iilm.edu)
   const direct = tryResolveDirectDomain(rawTarget)
   if (direct) {
-    const copy = formatOpenCopy(direct.label, languageMode)
+    const copy = formatOpenCopy(direct.label, languageMode, false, browser)
     return {
-      action: { type: 'open_url', url: direct.url, label: direct.label },
+      action: {
+        type: 'open_url',
+        url: direct.url,
+        label: direct.label,
+        ...(browser ? { browser } : {}),
+      },
       displayText: copy.displayText,
       spokenText: copy.spokenText,
       source: 'direct_domain',
@@ -613,9 +737,14 @@ export function matchLocalSiteIntent(
   const normalizedKey = normalizeSiteKey(rawTarget)
   const shortcut = SITE_SHORTCUTS[normalizedKey]
   if (shortcut) {
-    const copy = formatOpenCopy(shortcut.label, languageMode)
+    const copy = formatOpenCopy(shortcut.label, languageMode, false, browser)
     return {
-      action: { type: 'open_url', url: shortcut.url, label: shortcut.label },
+      action: {
+        type: 'open_url',
+        url: shortcut.url,
+        label: shortcut.label,
+        ...(browser ? { browser } : {}),
+      },
       displayText: copy.displayText,
       spokenText: copy.spokenText,
       source: 'shortcut',
@@ -635,9 +764,9 @@ export function matchLocalSiteIntent(
 
   const url = `https://www.${single}.com`
   const label = capitalizeLabel(single)
-  const copy = formatOpenCopy(label, languageMode)
+  const copy = formatOpenCopy(label, languageMode, false, browser)
   return {
-    action: { type: 'open_url', url, label },
+    action: { type: 'open_url', url, label, ...(browser ? { browser } : {}) },
     displayText: copy.displayText,
     spokenText: copy.spokenText,
     source: 'dynamic_domain',

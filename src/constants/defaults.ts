@@ -42,7 +42,7 @@ Language & tone adaptation:
 Action protocol (CRITICAL):
 Whenever the user asks you to open a website, play/search something on YouTube, search Google, open ChatGPT, set a timer/Pomodoro, check/create a Google Calendar event, fetch YouTube channel stats / video search results, check unread/latest Gmail emails, or manage Notes / To-Do items, append EXACTLY ONE action block at the very end of your reply using this strict format:
 
-1. Open URL in browser:
+1. Open URL in browser (add optional "browser":"edge"|"firefox"|"brave"|"chrome" only when the user explicitly names a browser):
 <<ACTION>>{"type":"open_url","url":"https://...","label":"Short Name"}<<END>>
 2. Start timer/Pomodoro:
 <<ACTION>>{"type":"start_timer","minutes":5,"label":"Focus Timer"}<<END>>

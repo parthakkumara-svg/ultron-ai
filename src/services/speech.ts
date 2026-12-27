@@ -71,15 +71,15 @@ export function mapSpeechError(errorCode: string): string | null {
   }
 }
 
-export const WAKE_WORD_VARIANTS = ['jaago', 'jago', 'jagu', 'jaagu', 'जागो'] as const
+export const WAKE_WORD_VARIANTS = ['jaago', 'jago', 'jagu', 'jaagu', 'jaag', 'jag', 'जागो', 'जाग'] as const
 
 const WAKE_WORD_PATTERNS = [
-  // Latin variants with optional greeting prefix (e.g., "hey jaago", "ok jago", "ultron jaago")
-  /\b(?:hey|hay|hi|hello|ok|okay|yo|oye|are|arre|sun|suno|ultron|altron)\s*[,.]?\s*(?:jaago|jago|jagu|jaagu)\b[,.!?\s]*/i,
+  // Latin variants with optional greeting prefix (e.g., "hey jaago", "ok jago", "ultron jaag")
+  /\b(?:hey|hay|hi|hello|ok|okay|yo|oye|are|arre|sun|suno|ultron|altron)\s*[,.]?\s*(?:jaago|jago|jagu|jaagu|jaag|jag)\b[,.!?\s]*/i,
   // Standalone Latin variants
-  /\b(?:jaago|jago|jagu|jaagu)\b[,.!?\s]*/i,
-  // Devanagari variant with Unicode-safe boundaries (\b does not match Devanagari script)
-  /(?:^|[\s,.;:!?।])(?:अरे\s+|ओये\s+|सुनो\s+|हे\s+)?(?:जागो)(?=$|[\s,.;:!?।])[,.!?।\s]*/u,
+  /\b(?:jaago|jago|jagu|jaagu|jaag|jag)\b[,.!?\s]*/i,
+  // Devanagari variants with Unicode-safe boundaries (\b does not match Devanagari script)
+  /(?:^|[\s,.;:!?।])(?:अरे\s+|ओये\s+|सुनो\s+|हे\s+)?(?:जागो|जाग)(?=$|[\s,.;:!?।])[,.!?।\s]*/u,
 ]
 
 export interface WakeMatchResult {

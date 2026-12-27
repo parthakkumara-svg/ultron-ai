@@ -22,6 +22,8 @@ import logging
 import math
 import os
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -30,6 +32,7 @@ import uuid
 import webbrowser
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlparse
 
 # Configure Qt WebEngine Chromium GPU flags BEFORE importing PyQt6 or creating QApplication
 os.environ.setdefault(
@@ -89,23 +92,204 @@ BRIDGE_TIMEOUT_SEC = 22.0
 BRIDGE_READY_WAIT_MS = 10000
 FORCE_NO_BLUR = os.getenv("ULTRON_ORB_NO_BLUR", "").strip().lower() in ("1", "true", "yes")
 
-WAKE_WORD_VARIANTS = ("jaago", "jago", "jagu", "jaagu", "जागो")
+# Fast wake-word VAD tuning (low latency for "jaago", slightly longer pause for full commands)
+WAKE_ENERGY_THRESHOLD = 180
+WAKE_PAUSE_THRESHOLD = 0.42
+WAKE_NON_SPEAKING_DURATION = 0.25
+WAKE_PHRASE_THRESHOLD = 0.12
+WAKE_LISTEN_TIMEOUT_SEC = 0.9
+WAKE_PHRASE_TIME_LIMIT_SEC = 1.8
+WAKE_SD_CHUNK_SEC = 0.05
+WAKE_SD_RMS_THRESHOLD = 0.008
+
+CMD_PAUSE_THRESHOLD = 0.62
+CMD_NON_SPEAKING_DURATION = 0.35
+
+WAKE_WORD_VARIANTS = ("jaago", "jago", "jagu", "jaagu", "jaag", "jag", "जागो", "जाग")
 WAKE_PATTERNS = [
     re.compile(
         r"\b(?:hey|hay|hi|hello|ok|okay|yo|oye|are|arre|sun|suno|ultron)?\s*"
-        r"(?:jaago|jago|jagu|jaagu)\b[,.!?\s]*",
+        r"(?:jaago|jago|jagu|jaagu|jaag|jag)\b[,.!?\s]*",
         re.IGNORECASE,
     ),
     re.compile(
-        r"(?:^|[\s,.;:!?।])(?:अरे\s+|ओये\s+|सुनो\s+|हे\s+)?(?:जागो)(?=$|[\s,.;:!?।])[,.!?।\s]*",
+        r"(?:^|[\s,.;:!?।])(?:अरे\s+|ओये\s+|सुनो\s+|हे\s+)?(?:जागो|जाग)(?=$|[\s,.;:!?।])[,.!?।\s]*",
         re.UNICODE,
     ),
 ]
 
 STOP_PATTERN = re.compile(
-    r"^(?:(?:jaago|jago|jagu|jaagu|जागो)[,.!\s]*)?(?:stop|chup|quiet|ruko|bas|shut\s*up)[.!?।]*$",
+    r"^(?:(?:jaago|jago|jagu|jaagu|jaag|jag|जागो|जाग)[,.!\s]*)?(?:stop|chup|quiet|ruko|bas|shut\s*up)[.!?।]*$",
     re.IGNORECASE | re.UNICODE,
 )
+
+# ---------------------------------------------------------------------------
+# Detached Browser Launcher (Default: Google Chrome + Explicit Overrides)
+# ---------------------------------------------------------------------------
+
+_BROWSER_OVERRIDE_PATTERNS: list[tuple[re.Pattern, str]] = [
+    (re.compile(r"\b(?:microsoft\s+edge|ms\s+edge|edge)\s+(?:mein|me|pe|par)\b|\b(?:in|on|using|via|with)\s+(?:microsoft\s+edge|ms\s+edge|edge)\b", re.IGNORECASE), "edge"),
+    (re.compile(r"\b(?:mozilla\s+firefox|firefox|mozilla)\s+(?:mein|me|pe|par)\b|\b(?:in|on|using|via|with)\s+(?:mozilla\s+firefox|firefox|mozilla)\b", re.IGNORECASE), "firefox"),
+    (re.compile(r"\b(?:brave(?:\s+browser)?)\s+(?:mein|me|pe|par)\b|\b(?:in|on|using|via|with)\s+(?:brave(?:\s+browser)?)\b", re.IGNORECASE), "brave"),
+    (re.compile(r"\b(?:google\s+chrome|chrome)\s+(?:mein|me|pe|par)\b|\b(?:in|on|using|via|with)\s+(?:google\s+chrome|chrome)\b", re.IGNORECASE), "chrome"),
+]
+
+_BROWSER_CANDIDATES: dict[str, tuple[str, ...]] = {
+    "chrome": ("chrome", "chrome.exe", "google-chrome", "google-chrome-stable"),
+    "edge": ("msedge", "msedge.exe", "microsoft-edge"),
+    "firefox": ("firefox", "firefox.exe"),
+    "brave": ("brave", "brave.exe", "brave-browser"),
+}
+
+_recent_urls_lock = threading.Lock()
+_recent_opened_urls: dict[str, float] = {}
+_browser_hint_lock = threading.Lock()
+_pending_browser_hint: tuple[Optional[str], float] = (None, 0.0)
+
+
+def detect_browser_override(text: str) -> Optional[str]:
+    """Detect explicit browser override in English or Hinglish commands."""
+    if not text:
+        return None
+    for pattern, browser in _BROWSER_OVERRIDE_PATTERNS:
+        if pattern.search(text):
+            return browser
+    return None
+
+
+def set_pending_browser_hint(browser: Optional[str]) -> None:
+    """Temporarily record an explicit browser override for QWebEngine createWindow()."""
+    with _browser_hint_lock:
+        global _pending_browser_hint
+        _pending_browser_hint = (browser, time.monotonic())
+
+
+def _consume_pending_browser_hint(max_age_sec: float = 10.0) -> Optional[str]:
+    with _browser_hint_lock:
+        global _pending_browser_hint
+        browser, ts = _pending_browser_hint
+        if browser and (time.monotonic() - ts) <= max_age_sec:
+            _pending_browser_hint = (None, 0.0)
+            return browser
+        return None
+
+
+def _windows_browser_paths(browser: str) -> list[Path]:
+    pf = Path(os.environ.get("PROGRAMFILES", r"C:\Program Files"))
+    pfx86 = Path(os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)"))
+    local = Path(os.environ.get("LOCALAPPDATA", ""))
+    rel_map: dict[str, list[Path]] = {
+        "chrome": [
+            pf / "Google" / "Chrome" / "Application" / "chrome.exe",
+            pfx86 / "Google" / "Chrome" / "Application" / "chrome.exe",
+            local / "Google" / "Chrome" / "Application" / "chrome.exe",
+        ],
+        "edge": [
+            pfx86 / "Microsoft" / "Edge" / "Application" / "msedge.exe",
+            pf / "Microsoft" / "Edge" / "Application" / "msedge.exe",
+            local / "Microsoft" / "Edge" / "Application" / "msedge.exe",
+        ],
+        "firefox": [
+            pf / "Mozilla Firefox" / "firefox.exe",
+            pfx86 / "Mozilla Firefox" / "firefox.exe",
+            local / "Mozilla Firefox" / "firefox.exe",
+        ],
+        "brave": [
+            pf / "BraveSoftware" / "Brave-Browser" / "Application" / "brave.exe",
+            pfx86 / "BraveSoftware" / "Brave-Browser" / "Application" / "brave.exe",
+            local / "BraveSoftware" / "Brave-Browser" / "Application" / "brave.exe",
+        ],
+    }
+    return rel_map.get(browser, [])
+
+
+def find_browser_executable(browser: str) -> Optional[str]:
+    """Locate a browser executable via PATH first, then standard Windows install locations."""
+    key = browser.lower().strip()
+    for name in _BROWSER_CANDIDATES.get(key, ()):
+        found = shutil.which(name)
+        if found:
+            return found
+
+    if os.name == "nt":
+        for path in _windows_browser_paths(key):
+            if str(path) and path.exists():
+                return str(path)
+    return None
+
+
+def _launch_detached_browser(executable: str, url: str) -> bool:
+    """Spawn a browser as a fully detached process so closing it never quits the orb."""
+    kwargs: dict = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+    }
+    if os.name == "nt":
+        detached_flag = getattr(subprocess, "DETACHED_PROCESS", 0)
+        new_group_flag = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        kwargs["creationflags"] = detached_flag | new_group_flag
+    else:
+        kwargs["start_new_session"] = True
+
+    try:
+        subprocess.Popen([executable, url], **kwargs)
+        return True
+    except Exception as exc:
+        logger.warning("Failed to launch detached browser '%s': %s", executable, exc)
+        return False
+
+
+def open_url_in_browser(
+    url: str,
+    preferred_browser: Optional[str] = None,
+    query_hint: str = "",
+    dedupe_sec: float = 4.0,
+) -> str:
+    """Open an http(s) URL in Google Chrome by default, or in an explicitly requested browser."""
+    clean_url = (url or "").strip()
+    if not clean_url:
+        return "invalid"
+    parsed = urlparse(clean_url)
+    if parsed.scheme not in ("http", "https"):
+        logger.warning("Blocked non-http(s) URL launch: %s", clean_url)
+        return "blocked"
+
+    now = time.monotonic()
+    with _recent_urls_lock:
+        expired = [u for u, ts in _recent_opened_urls.items() if (now - ts) > dedupe_sec]
+        for u in expired:
+            del _recent_opened_urls[u]
+        if clean_url in _recent_opened_urls:
+            logger.info("Skipped duplicate URL launch within %.1fs: %s", dedupe_sec, clean_url)
+            return "deduped"
+        _recent_opened_urls[clean_url] = now
+
+    target = (preferred_browser or "").strip().lower() or detect_browser_override(query_hint) or "chrome"
+    if target not in _BROWSER_CANDIDATES:
+        target = "chrome"
+
+    exe = find_browser_executable(target)
+    if exe and _launch_detached_browser(exe, clean_url):
+        logger.info("Opened %s in detached %s (%s)", clean_url, target, exe)
+        return target
+
+    if target != "chrome":
+        logger.warning("Requested browser '%s' not found; falling back to Google Chrome.", target)
+        chrome_exe = find_browser_executable("chrome")
+        if chrome_exe and _launch_detached_browser(chrome_exe, clean_url):
+            logger.info("Opened %s in detached chrome (%s)", clean_url, chrome_exe)
+            return "chrome"
+
+    logger.warning("Chrome executable not found; falling back to OS default browser.")
+    try:
+        webbrowser.open(clean_url)
+        return "default"
+    except Exception as exc:
+        logger.warning("Fallback webbrowser.open failed: %s", exc)
+        return "failed"
+
 
 STATE_IDLE = "IDLE"
 STATE_LISTENING = "LISTENING"
@@ -152,20 +336,20 @@ _ambient_calibrated = False
 
 def _record_audio_with_sounddevice(
     duration_sec: float = 5.0,
-    silence_stop_sec: float = 1.0,
+    silence_stop_sec: float = WAKE_PAUSE_THRESHOLD,
     sample_rate: int = 16000,
     stop_event: Optional[threading.Event] = None,
-    rms_threshold: float = 0.012,
+    rms_threshold: float = WAKE_SD_RMS_THRESHOLD,
+    chunk_sec: float = WAKE_SD_CHUNK_SEC,
 ):
-    """Lightweight fallback recorder using sounddevice when PyAudio is absent."""
+    """Fast-VAD fallback recorder using sounddevice when PyAudio is absent."""
     import numpy as np
     import sounddevice as sd
     import speech_recognition as sr
 
-    chunk_sec = 0.1
-    chunk_samples = int(sample_rate * chunk_sec)
-    max_chunks = int(duration_sec / chunk_sec)
-    silence_chunks_limit = int(silence_stop_sec / chunk_sec)
+    chunk_samples = max(256, int(sample_rate * chunk_sec))
+    max_chunks = max(1, int(duration_sec / chunk_sec))
+    silence_chunks_limit = max(2, int(silence_stop_sec / chunk_sec))
 
     frames = []
     speech_started = False
@@ -206,16 +390,25 @@ def capture_utterance(
     timeout: float = 4.0,
     phrase_time_limit: float = 7.5,
     stop_event: Optional[threading.Event] = None,
+    silence_stop_sec: float = CMD_PAUSE_THRESHOLD,
+    persistent_source=None,
 ):
-    """Capture one utterance using PyAudio if available, else sounddevice."""
+    """Capture one utterance using a persistent PyAudio source if available, else sounddevice."""
     global _pyaudio_available, _ambient_calibrated
     import speech_recognition as sr
+
+    if persistent_source is not None:
+        return recognizer.listen(
+            persistent_source,
+            timeout=timeout,
+            phrase_time_limit=phrase_time_limit,
+        )
 
     if _pyaudio_available is not False:
         try:
             with sr.Microphone() as source:
                 if not _ambient_calibrated:
-                    recognizer.adjust_for_ambient_noise(source, duration=0.2)
+                    recognizer.adjust_for_ambient_noise(source, duration=0.15)
                     _ambient_calibrated = True
                 _pyaudio_available = True
                 return recognizer.listen(
@@ -231,7 +424,7 @@ def capture_utterance(
 
     return _record_audio_with_sounddevice(
         duration_sec=phrase_time_limit,
-        silence_stop_sec=1.0,
+        silence_stop_sec=silence_stop_sec,
         stop_event=stop_event,
     )
 
@@ -516,7 +709,7 @@ class UltronWebPage(QWebEnginePage):
         def _open_external(url: QUrl) -> None:
             href = url.toString()
             if href and href != "about:blank":
-                webbrowser.open(href)
+                open_url_in_browser(href, preferred_browser=_consume_pending_browser_hint())
             proxy_page.deleteLater()
 
         proxy_page.urlChanged.connect(_open_external)
@@ -668,7 +861,7 @@ class MiniChatWindow(QWidget):
         popout_btn.setToolTip("Open full web app in browser")
         popout_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         popout_btn.setStyleSheet(btn_style)
-        popout_btn.clicked.connect(lambda: webbrowser.open(self._web_url))
+        popout_btn.clicked.connect(lambda: open_url_in_browser(self._web_url))
 
         close_btn = QPushButton("×", header)
         close_btn.setToolTip("Hide Mini Chat")
@@ -899,10 +1092,11 @@ class MiniChatWindow(QWidget):
     def _dispatch_to_js(self, req_id: str, text: str) -> None:
         self._active_req_id = req_id
         self._active_req_started = time.monotonic()
+        set_pending_browser_hint(detect_browser_override(text))
         js = (
             f"(() => {{"
             f"  if (!window.__ultronBridge) return false;"
-            f"  return window.__ultronBridge.submitCommand({json.dumps(req_id)}, {json.dumps(text)}, {{ skipTts: false }});"
+            f"  return window.__ultronBridge.submitCommand({json.dumps(req_id)}, {json.dumps(text)}, {{ skipTts: false, externalUrlOpen: true }});"
             f"}})()"
         )
 
@@ -1127,7 +1321,12 @@ class VoiceController(QObject):
             }
         return req_id, payload
 
-    def _handle_query(self, recognizer, pre_captured_query: str = "") -> None:
+    def _handle_query(
+        self,
+        recognizer,
+        pre_captured_query: str = "",
+        persistent_source=None,
+    ) -> None:
         if not self._busy_lock.acquire(blocking=False):
             return
         try:
@@ -1137,11 +1336,15 @@ class VoiceController(QObject):
             if not query:
                 self._set_state(STATE_LISTENING)
                 self.subtitle_changed.emit("LISTENING", "Speak now...", 0)
+                recognizer.pause_threshold = CMD_PAUSE_THRESHOLD
+                recognizer.non_speaking_duration = CMD_NON_SPEAKING_DURATION
                 audio = capture_utterance(
                     recognizer,
                     timeout=5.0,
                     phrase_time_limit=8.5,
                     stop_event=self._cancel_event,
+                    silence_stop_sec=CMD_PAUSE_THRESHOLD,
+                    persistent_source=persistent_source,
                 )
                 if self._quit_event.is_set() or self._cancel_event.is_set():
                     return
@@ -1170,6 +1373,16 @@ class VoiceController(QObject):
             if self._quit_event.is_set() or self._cancel_event.is_set():
                 return
 
+            # Open URL actions in Google Chrome by default (or explicitly requested browser)
+            # using a detached subprocess so closing the browser never exits the orb.
+            action_url = (res.get("actionUrl") or "").strip()
+            if action_url:
+                open_url_in_browser(
+                    action_url,
+                    preferred_browser=res.get("targetBrowser"),
+                    query_hint=query,
+                )
+
             reply = (res.get("speechText") or res.get("reply") or "").strip()
             web_loaded = bool(res.get("_webBridgeLoaded"))
             if not reply:
@@ -1197,47 +1410,38 @@ class VoiceController(QObject):
             logger.exception("Error handling voice query: %s", exc)
             self.subtitle_changed.emit("ERROR", str(exc)[:110], 4200)
         finally:
+            recognizer.pause_threshold = WAKE_PAUSE_THRESHOLD
+            recognizer.non_speaking_duration = WAKE_NON_SPEAKING_DURATION
             with self._response_lock:
                 self._expected_speech_req_id = None
             self._set_state(STATE_IDLE)
             self._busy_lock.release()
 
-    def _run_loop(self) -> None:
-        import speech_recognition as sr
-
-        recognizer = sr.Recognizer()
-        recognizer.energy_threshold = 320
-        recognizer.dynamic_energy_threshold = True
-        recognizer.pause_threshold = 0.65
-
-        logger.info(
-            "ULTRON overlay voice worker started (wake words: %s, bridge: %s).",
-            WAKE_WORD_VARIANTS,
-            ULTRON_WEB_URL,
-        )
-
+    def _run_loop_with_source(self, sr, recognizer, source=None) -> None:
         while not self._quit_event.is_set():
             if self._manual_trigger.is_set():
                 self._manual_trigger.clear()
-                self._handle_query(recognizer)
+                self._handle_query(recognizer, persistent_source=source)
                 continue
 
             if self._current_state != STATE_IDLE:
-                time.sleep(0.08)
+                time.sleep(0.05)
                 continue
 
             try:
                 audio = capture_utterance(
                     recognizer,
-                    timeout=1.4,
-                    phrase_time_limit=3.4,
+                    timeout=WAKE_LISTEN_TIMEOUT_SEC,
+                    phrase_time_limit=WAKE_PHRASE_TIME_LIMIT_SEC,
                     stop_event=self._manual_trigger,
+                    silence_stop_sec=WAKE_PAUSE_THRESHOLD,
+                    persistent_source=source,
                 )
                 if self._quit_event.is_set():
                     break
                 if self._manual_trigger.is_set():
                     self._manual_trigger.clear()
-                    self._handle_query(recognizer)
+                    self._handle_query(recognizer, persistent_source=source)
                     continue
                 if audio is None:
                     continue
@@ -1249,12 +1453,70 @@ class VoiceController(QObject):
                 matched, trailing = match_wake_word(heard)
                 if matched:
                     logger.info("Wake word detected in '%s' (trailing: '%s')", heard, trailing)
-                    self._handle_query(recognizer, pre_captured_query=trailing)
+                    # Instant visual feedback before opening/listening for follow-up command
+                    if not trailing:
+                        self._set_state(STATE_LISTENING)
+                        self.subtitle_changed.emit("LISTENING", "Speak now...", 0)
+                    self._handle_query(
+                        recognizer,
+                        pre_captured_query=trailing,
+                        persistent_source=source,
+                    )
             except sr.WaitTimeoutError:
                 continue
+            except (AttributeError, OSError) as exc:
+                if source is not None:
+                    logger.warning("Persistent mic stream reset (%s); reopening.", exc)
+                    return
+                logger.warning("Wake loop recovered from audio error: %s", exc)
+                time.sleep(0.25)
             except Exception as exc:
                 logger.warning("Wake loop recovered from error: %s", exc)
-                time.sleep(0.4)
+                time.sleep(0.25)
+
+    def _run_loop(self) -> None:
+        global _pyaudio_available, _ambient_calibrated
+        import speech_recognition as sr
+
+        recognizer = sr.Recognizer()
+        recognizer.energy_threshold = WAKE_ENERGY_THRESHOLD
+        recognizer.dynamic_energy_threshold = True
+        recognizer.dynamic_energy_adjustment_damping = 0.15
+        recognizer.dynamic_energy_ratio = 1.35
+        recognizer.pause_threshold = WAKE_PAUSE_THRESHOLD
+        recognizer.non_speaking_duration = WAKE_NON_SPEAKING_DURATION
+        recognizer.phrase_threshold = WAKE_PHRASE_THRESHOLD
+
+        logger.info(
+            "ULTRON overlay voice worker started (wake words: %s, pause=%.2fs, chunk=%.2fs, bridge: %s).",
+            WAKE_WORD_VARIANTS,
+            WAKE_PAUSE_THRESHOLD,
+            WAKE_PHRASE_TIME_LIMIT_SEC,
+            ULTRON_WEB_URL,
+        )
+
+        while not self._quit_event.is_set():
+            if _pyaudio_available is not False:
+                try:
+                    with sr.Microphone() as source:
+                        if not _ambient_calibrated:
+                            recognizer.adjust_for_ambient_noise(source, duration=0.15)
+                            recognizer.energy_threshold = min(
+                                max(recognizer.energy_threshold, 110),
+                                280,
+                            )
+                            _ambient_calibrated = True
+                        _pyaudio_available = True
+                        self._run_loop_with_source(sr, recognizer, source=source)
+                    continue
+                except (AttributeError, OSError, ModuleNotFoundError, ImportError) as exc:
+                    _pyaudio_available = False
+                    logger.info(
+                        "PyAudio persistent microphone unavailable (%s); using fast-VAD sounddevice fallback.",
+                        exc,
+                    )
+
+            self._run_loop_with_source(sr, recognizer, source=None)
 
 
 # ---------------------------------------------------------------------------
@@ -1506,7 +1768,7 @@ class UltronOrbOverlay(QWidget):
         menu.addAction(mini_chat_action)
 
         web_action = QAction("Open Full Web Ultron", menu)
-        web_action.triggered.connect(lambda: webbrowser.open(ULTRON_WEB_URL))
+        web_action.triggered.connect(lambda: open_url_in_browser(ULTRON_WEB_URL))
         menu.addAction(web_action)
 
         pin_action = QAction("Toggle Always on Top", menu)

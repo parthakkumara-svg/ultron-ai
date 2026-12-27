@@ -89,11 +89,14 @@ export interface ActionResultData {
   notes?: UltronNote[]
 }
 
+export type BrowserTarget = 'chrome' | 'edge' | 'firefox' | 'brave'
+
 export type UltronAction =
   | {
       type: 'open_url'
       url: string
       label: string
+      browser?: BrowserTarget
     }
   | {
       type: 'start_timer'

@@ -49,10 +49,21 @@ function validateActionPayload(raw: unknown): UltronAction | null {
         label = 'Link'
       }
     }
+    const rawBrowser =
+      typeof record.browser === 'string' ? record.browser.trim().toLowerCase() : ''
+    const browser =
+      rawBrowser === 'chrome' ||
+      rawBrowser === 'edge' ||
+      rawBrowser === 'firefox' ||
+      rawBrowser === 'brave'
+        ? rawBrowser
+        : undefined
+
     return {
       type: 'open_url',
       url: safeUrl,
       label: label.slice(0, 60),
+      ...(browser ? { browser } : {}),
     }
   }
 

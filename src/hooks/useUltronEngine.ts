@@ -128,6 +128,9 @@ export interface UltronBridgeResult {
   speechText?: string
   modelUsed?: string
   error?: string
+  actionUrl?: string
+  actionLabel?: string
+  targetBrowser?: 'chrome' | 'edge' | 'firefox' | 'brave'
   hasGeminiKey: boolean
   updatedAt: number
 }
@@ -146,7 +149,7 @@ declare global {
       submitCommand: (
         requestId: string,
         text: string,
-        options?: { skipTts?: boolean },
+        options?: { skipTts?: boolean; externalUrlOpen?: boolean },
       ) => boolean
       pollResult: (requestId: string) => UltronBridgeResult | null
       getState: () => UltronBridgeState
@@ -564,7 +567,11 @@ export function useUltronEngine() {
   const executeAction = useCallback(
     (
       action: UltronAction,
-      options?: { openStatus?: OpenTabStatus; isUserGesture?: boolean },
+      options?: {
+        openStatus?: OpenTabStatus
+        isUserGesture?: boolean
+        externalUrlOpen?: boolean
+      },
     ) => {
       if (action.type === 'start_timer') {
         startTimer(action.minutes, action.label)
@@ -572,6 +579,19 @@ export function useUltronEngine() {
       }
 
       if (action.type === 'open_url') {
+        if (options?.externalUrlOpen) {
+          playConfirmChimeIfEnabled()
+          pushToast({
+            kind: 'info',
+            title: `Opening ${action.label}`,
+            message: action.url,
+            actionLabel: `Open ${action.label}`,
+            actionUrl: action.url,
+            durationMs: 6500,
+          })
+          return
+        }
+
         const status = options?.openStatus ?? openUrlInNewTab(action.url)
         playConfirmChimeIfEnabled()
 
@@ -1074,22 +1094,30 @@ export function useUltronEngine() {
         openStatus?: OpenTabStatus
         isUserGesture?: boolean
         skipTts?: boolean
+        externalUrlOpen?: boolean
         onTurnComplete?: (result: {
           status: 'done' | 'error'
           reply: string
           speechText?: string
           modelUsed?: string
           error?: string
+          actionUrl?: string
+          actionLabel?: string
+          targetBrowser?: 'chrome' | 'edge' | 'firefox' | 'brave'
         }) => void
       },
     ) => {
       const skipTts = Boolean(preMatched?.skipTts)
+      const externalUrlOpen = Boolean(preMatched?.externalUrlOpen)
       const notifyComplete = (result: {
         status: 'done' | 'error'
         reply: string
         speechText?: string
         modelUsed?: string
         error?: string
+        actionUrl?: string
+        actionLabel?: string
+        targetBrowser?: 'chrome' | 'edge' | 'firefox' | 'brave'
       }) => {
         preMatched?.onTurnComplete?.(result)
       }
@@ -1141,6 +1169,7 @@ export function useUltronEngine() {
         executeAction(localSite.action, {
           openStatus: preMatched?.openStatus,
           isUserGesture: preMatched?.isUserGesture,
+          externalUrlOpen,
         })
 
         const userMessage: ChatMessage = {
@@ -1162,6 +1191,9 @@ export function useUltronEngine() {
           status: 'done',
           reply: localSite.displayText,
           speechText: localSite.spokenText,
+          actionUrl: localSite.action.url,
+          actionLabel: localSite.action.label,
+          targetBrowser: localSite.action.browser,
         })
 
         try {
@@ -1339,7 +1371,7 @@ export function useUltronEngine() {
             finalSpeechText = noteResult.spokenText
             resultData = noteResult.resultData
           } else {
-            executeAction(parsed.action)
+            executeAction(parsed.action, { externalUrlOpen })
           }
         }
 
@@ -1359,6 +1391,13 @@ export function useUltronEngine() {
           reply: finalDisplayText,
           speechText: finalSpeechText,
           modelUsed: finalModelUsed,
+          ...(parsed.action?.type === 'open_url'
+            ? {
+                actionUrl: parsed.action.url,
+                actionLabel: parsed.action.label,
+                targetBrowser: parsed.action.browser,
+              }
+            : {}),
         })
 
         if (!skipTts) {
@@ -2483,7 +2522,11 @@ export function useUltronEngine() {
 
     window.__ultronBridge = {
       ready: true,
-      submitCommand: (requestId: string, text: string, options?: { skipTts?: boolean }) => {
+      submitCommand: (
+        requestId: string,
+        text: string,
+        options?: { skipTts?: boolean; externalUrlOpen?: boolean },
+      ) => {
         const cleanId = String(requestId || '').trim()
         const cleanText = String(text || '').trim()
         if (!cleanId || !cleanText) return false
@@ -2499,6 +2542,7 @@ export function useUltronEngine() {
 
         void processUserPrompt(cleanText, {
           skipTts: options?.skipTts ?? true,
+          externalUrlOpen: options?.externalUrlOpen ?? false,
           onTurnComplete: (res) => {
             results.set(cleanId, {
               status: res.status,
@@ -2506,6 +2550,9 @@ export function useUltronEngine() {
               speechText: res.speechText,
               modelUsed: res.modelUsed,
               error: res.error,
+              actionUrl: res.actionUrl,
+              actionLabel: res.actionLabel,
+              targetBrowser: res.targetBrowser,
               hasGeminiKey: settingsRef.current.geminiApiKey.trim().length > 0,
               updatedAt: Date.now(),
             })

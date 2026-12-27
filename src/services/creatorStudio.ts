@@ -314,3 +314,35 @@ export function buildCreatorSpokenSummary(
     ? `Boss, YouTube draft ready है और Notes में save कर दिया है। Title: ${cleanTitle}।`
     : `Boss, YouTube draft ready है। Title: ${cleanTitle}।`
 }
+
+export type ThumbnailAspect = '16:9' | '9:16'
+
+/**
+ * Builds a free, zero-API-key Pollinations.ai image URL for a YouTube thumbnail (16:9)
+ * or vertical Short cover (9:16).
+ */
+export function buildPollinationsThumbnailUrl(
+  prompt: string,
+  aspect: ThumbnailAspect = '16:9',
+  seed?: number,
+): string {
+  const cleanPrompt = prompt.trim().slice(0, 600)
+  const { width, height } =
+    aspect === '9:16' ? { width: 720, height: 1280 } : { width: 1280, height: 720 }
+  const resolvedSeed =
+    typeof seed === 'number' && Number.isFinite(seed)
+      ? Math.abs(Math.floor(seed))
+      : Math.floor(Math.random() * 1_000_000_000)
+
+  return `https://image.pollinations.ai/prompt/${encodeURIComponent(cleanPrompt)}?width=${width}&height=${height}&nologo=true&seed=${resolvedSeed}`
+}
+
+export function buildThumbnailFilename(title: string, aspect: ThumbnailAspect): string {
+  const slug = title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40)
+  const ratio = aspect === '9:16' ? '9x16' : '16x9'
+  return `ultron-thumbnail-${slug || 'draft'}-${ratio}.jpg`
+}

@@ -52,12 +52,13 @@ export async function generateGroqReply(
   apiKey: string,
   role: AgentRole,
   signal?: AbortSignal,
+  preferSmart = false,
 ): Promise<GroqReplyResult | null> {
   const key = apiKey.trim()
   if (!key) return null
 
   const preferredModels =
-    role === 'RESEARCHER' || role === 'CREATOR'
+    preferSmart || role === 'RESEARCHER' || role === 'CREATOR'
       ? [GROQ_SMART_MODEL, GROQ_FAST_MODEL]
       : [GROQ_FAST_MODEL, GROQ_SMART_MODEL]
 
@@ -99,7 +100,7 @@ export async function generateGroqReply(
       if (content) {
         return {
           rawText: content,
-          modelUsed: `groq-${model}`,
+          modelUsed: `groq · ${model}`,
         }
       }
     } catch (err) {

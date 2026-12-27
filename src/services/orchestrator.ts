@@ -4,8 +4,8 @@ import {
   stripSurroundingQuotes,
 } from './actionParser'
 import { LANGUAGE_DIRECTIVES, TONE_DIRECTIVES } from '../constants/defaults'
-import { generateUltronReply, type GeminiRetryHandler } from './gemini'
-import { generateGroqReply, resolveGroqApiKey } from './groq'
+import { GeminiError, generateUltronReply, type GeminiRequestOptions, type GeminiRetryHandler } from './gemini'
+import { generateGroqReply, GROQ_SMART_MODEL, resolveGroqApiKey } from './groq'
 import type { AgentRole, ChatMessage, UltronSettings } from '../types/ultron'
 
 export interface AgentRoleMeta {
@@ -132,6 +132,36 @@ export interface OrchestratedReplyResult {
   modelUsed: string
   agentRole: AgentRole
   provider: 'gemini' | 'groq'
+  fallbackFromGemini?: boolean
+  fallbackReason?: string
+}
+
+const FAST_GROQ_FAILOVER_ROLES = new Set<AgentRole>(['CREATOR', 'RESEARCHER', 'GENERAL'])
+
+/**
+ * When Groq is configured for CREATOR/RESEARCHER/GENERAL, cap Gemini to the primary model
+ * (plus at most 1 fast fallback on 429/503, and 0 extra models on 408 timeout) and skip
+ * cold /models discovery so failover to Groq feels snappy instead of stalling for 30–60s.
+ */
+const GROQ_FAST_FAILOVER_GEMINI_OPTIONS: GeminiRequestOptions = {
+  timeoutMs: 8500,
+  maxFallbackModels: 1,
+  skipDiscovery: true,
+  fastFailStatuses: [408],
+}
+
+function getGeminiFallbackReason(err: unknown): { reason: string; status?: number } {
+  if (err instanceof GeminiError) {
+    const status =
+      typeof err.status === 'number' && err.status > 0
+        ? err.status
+        : err.attempts?.find((a) => a.status > 0)?.status
+    if (status === 408) return { reason: 'HTTP 408 timeout', status }
+    if (status === 429) return { reason: 'HTTP 429 rate limit', status }
+    if (status === 503) return { reason: 'HTTP 503 high demand', status }
+    if (status && status > 0) return { reason: `HTTP ${status}`, status }
+  }
+  return { reason: 'Gemini unavailable' }
 }
 
 function buildCombinedSystemPrompt(settings: UltronSettings, role: AgentRole): string {
@@ -147,8 +177,9 @@ function buildCombinedSystemPrompt(settings: UltronSettings, role: AgentRole): s
 /**
  * Multi-engine Phase 1 Orchestrator:
  * - GENERAL / quick chat: prefers ultra-fast Groq when GROQ_API_KEY is available, else Gemini.
- * - CREATOR / RESEARCHER / OPERATOR: prefers Gemini (with Flash fallbacks), and falls back
- *   cleanly to Groq if Gemini hits a rate limit or error so Ultron never stalls.
+ * - CREATOR / RESEARCHER: prefers Gemini (primary + max 1 fast retry on 429/503, instant exit on 408),
+ *   and automatically fails over to Groq (llama-3.3-70b-versatile) when GROQ_API_KEY is set.
+ * - OPERATOR: prefers Gemini (with Flash fallbacks) for tool-calling actions, with Groq safety net.
  */
 export async function generateOrchestratedReply(
   userPrompt: string,
@@ -162,10 +193,12 @@ export async function generateOrchestratedReply(
   const hasGeminiKey = settings.geminiApiKey.trim().length > 0
   const roleDirective = AGENT_ROLE_META[role].directive
   const fullSystemForGroq = buildCombinedSystemPrompt(settings, role)
+  let groqAttempted = false
 
   // Fast lane: use Groq first for lightweight GENERAL turns (or when only Groq key is set)
   const preferGroqFirst = Boolean(groqKey) && (role === 'GENERAL' || !hasGeminiKey)
   if (preferGroqFirst) {
+    groqAttempted = true
     const groqRes = await generateGroqReply(
       userPrompt,
       history,
@@ -186,7 +219,10 @@ export async function generateOrchestratedReply(
     }
   }
 
-  // Primary heavy/tool-capable lane: Gemini (with Flash fallbacks)
+  // Primary heavy/tool-capable lane: Gemini (fast-bounded when Groq failover is available)
+  const useFastGroqFailover = Boolean(groqKey) && !groqAttempted && FAST_GROQ_FAILOVER_ROLES.has(role)
+  const geminiOptions = useFastGroqFailover ? GROQ_FAST_FAILOVER_GEMINI_OPTIONS : undefined
+
   try {
     const geminiRes = await generateUltronReply(
       userPrompt,
@@ -195,6 +231,7 @@ export async function generateOrchestratedReply(
       signal,
       onRetry,
       roleDirective,
+      geminiOptions,
     )
     return {
       ...geminiRes,
@@ -202,12 +239,22 @@ export async function generateOrchestratedReply(
       provider: 'gemini',
     }
   } catch (geminiErr) {
-    // Resilience fallback: if Gemini hits 429/503/timeout and Groq is configured, seamlessly fail over
-    if (groqKey && !signal?.aborted) {
+    // Resilience fallback: if Gemini hits 408/429/503 (or other failure) and Groq is configured,
+    // seamlessly fail over to Groq (preferring llama-3.3-70b-versatile) without hard error toast.
+    if (groqKey && !groqAttempted && !signal?.aborted) {
+      const { reason, status } = getGeminiFallbackReason(geminiErr)
       console.warn(
-        `[ULTRON Orchestrator] Gemini failed for [${role}], falling back to Groq:`,
+        `[ULTRON Orchestrator] Gemini failed (${reason}) for [${role}], falling back to Groq (${GROQ_SMART_MODEL}):`,
         geminiErr,
       )
+      onRetry?.({
+        attempt: 1,
+        maxRetries: 1,
+        delayMs: 0,
+        reason: `${reason} · Switching to Groq (${GROQ_SMART_MODEL})`,
+        model: GROQ_SMART_MODEL,
+        status,
+      })
       const groqFallback = await generateGroqReply(
         userPrompt,
         history,
@@ -215,12 +262,15 @@ export async function generateOrchestratedReply(
         groqKey,
         role,
         signal,
+        true,
       )
       if (groqFallback) {
         return {
           ...groqFallback,
           agentRole: role,
           provider: 'groq',
+          fallbackFromGemini: true,
+          fallbackReason: reason,
         }
       }
     }

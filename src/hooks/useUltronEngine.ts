@@ -1517,6 +1517,10 @@ export function useUltronEngine() {
           abortController.signal,
           ({ attempt, maxRetries, delayMs, reason }) => {
             if (myTurnId !== turnIdRef.current) return
+            if (delayMs <= 0) {
+              setRetryStatus(reason)
+              return
+            }
             const secs = (delayMs / 1000).toFixed(delayMs % 1000 === 0 ? 0 : 1)
             setRetryStatus(`${reason} · Retry ${attempt}/${maxRetries} in ${secs}s`)
           },
@@ -1528,7 +1532,14 @@ export function useUltronEngine() {
         }
         setRetryStatus(null)
 
-        if (result.provider === 'gemini' && result.modelUsed !== GEMINI_MODELS[0]) {
+        if (result.provider === 'groq' && result.fallbackFromGemini) {
+          pushToast({
+            kind: 'info',
+            title: 'Groq Fallback Active',
+            message: `${result.fallbackReason || 'Gemini busy'} — answered via ${result.modelUsed}.`,
+            durationMs: 4600,
+          })
+        } else if (result.provider === 'gemini' && result.modelUsed !== GEMINI_MODELS[0]) {
           pushToast({
             kind: 'info',
             title: 'Fallback Model Active',

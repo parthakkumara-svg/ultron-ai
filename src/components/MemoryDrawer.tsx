@@ -493,9 +493,32 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
                                   {msg.agentRole}
                                 </span>
                               )}
-                              <span>
-                                {`ULTRON${msg.modelUsed ? ` · ${msg.modelUsed.replace('gemini-', '')}` : ''}`}
-                              </span>
+                              {(() => {
+                                const rawModel = msg.modelUsed?.trim() ?? ''
+                                const isGroq = rawModel.startsWith('groq')
+                                const displayModel = rawModel.startsWith('groq · ')
+                                  ? rawModel
+                                  : rawModel.startsWith('groq-')
+                                    ? `groq · ${rawModel.slice('groq-'.length)}`
+                                    : rawModel.replace(/^gemini-/, '')
+
+                                return (
+                                  <span className="inline-flex flex-wrap items-center gap-1.5">
+                                    <span>ULTRON</span>
+                                    {displayModel && (
+                                      <span
+                                        className={
+                                          isGroq
+                                            ? 'rounded border border-amber-400/35 bg-amber-500/12 px-1.5 py-[1px] text-amber-200/95'
+                                            : undefined
+                                        }
+                                      >
+                                        {isGroq ? displayModel : `· ${displayModel}`}
+                                      </span>
+                                    )}
+                                  </span>
+                                )
+                              })()}
                             </>
                           )}{' '}
                           · {formatTime(msg.timestamp)}

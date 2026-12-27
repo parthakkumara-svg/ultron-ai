@@ -82,6 +82,17 @@ export type GeminiRetryHandler = (info: {
   status?: number
 }) => void
 
+export interface GeminiRequestOptions {
+  /** Override per-model fetch timeout (ms). Defaults to REQUEST_TIMEOUT_MS. */
+  timeoutMs?: number
+  /** Cap how many fallback Gemini models are tried after the primary model. */
+  maxFallbackModels?: number
+  /** Skip GET /v1beta/models discovery when another engine (e.g., Groq) is ready to take over. */
+  skipDiscovery?: boolean
+  /** HTTP status codes (e.g., [408]) that abort remaining Gemini retries immediately for fast failover. */
+  fastFailStatuses?: readonly number[]
+}
+
 export class GeminiError extends Error {
   public readonly userMessage: string
   public readonly status?: number
@@ -374,6 +385,7 @@ async function requestGeminiModel(
   contents: GeminiContent[],
   signal?: AbortSignal,
   includeThinking = supportsThinkingConfig(model),
+  timeoutMs = REQUEST_TIMEOUT_MS,
 ): Promise<{
   text: string
   status: number
@@ -383,7 +395,7 @@ async function requestGeminiModel(
   retryReason?: string
 }> {
   const controller = new AbortController()
-  const timeoutId = window.setTimeout(() => controller.abort('timeout'), REQUEST_TIMEOUT_MS)
+  const timeoutId = window.setTimeout(() => controller.abort('timeout'), timeoutMs)
 
   const handleExternalAbort = () => controller.abort('cancelled')
   signal?.addEventListener('abort', handleExternalAbort, { once: true })
@@ -446,7 +458,7 @@ async function requestGeminiModel(
         apiMsg.toLowerCase().includes('thinking')
       ) {
         console.warn(`[ULTRON Gemini] ${model} rejected thinkingConfig, retrying without it.`)
-        return requestGeminiModel(model, apiKey, systemInstruction, contents, signal, false)
+        return requestGeminiModel(model, apiKey, systemInstruction, contents, signal, false, timeoutMs)
       }
 
       const mapped = mapGeminiError(model, response.status, apiMsg)
@@ -493,7 +505,8 @@ async function requestGeminiModel(
       if (signal?.aborted) {
         throw new GeminiError('Request cancelled.')
       }
-      const rawMessage = `Timed out after ${REQUEST_TIMEOUT_MS / 1000}s`
+      const timeoutSecs = (timeoutMs / 1000).toFixed(timeoutMs % 1000 === 0 ? 0 : 1)
+      const rawMessage = `Timed out after ${timeoutSecs}s`
       console.warn(`[ULTRON Gemini] ${model} timeout`, { status: 408, rawMessage })
       return {
         text: '',
@@ -527,11 +540,20 @@ export async function generateUltronReply(
   signal?: AbortSignal,
   onRetry?: GeminiRetryHandler,
   roleDirective?: string,
+  options?: GeminiRequestOptions,
 ): Promise<GeminiResult> {
   const apiKey = settings.geminiApiKey.trim()
   if (!apiKey) {
     throw new GeminiError('Gemini API key is missing. Open the Settings gear to add your key.')
   }
+
+  const timeoutMs = options?.timeoutMs ?? REQUEST_TIMEOUT_MS
+  const maxFallbacks =
+    typeof options?.maxFallbackModels === 'number'
+      ? Math.max(0, options.maxFallbackModels)
+      : MAX_FALLBACK_MODELS
+  const skipDiscovery = Boolean(options?.skipDiscovery)
+  const fastFailSet = new Set<number>(options?.fastFailStatuses ?? [])
 
   const systemInstruction = buildSystemInstruction(settings, roleDirective)
   const contents = buildConversationContents(history, userPrompt)
@@ -545,6 +567,8 @@ export async function generateUltronReply(
     systemInstruction,
     contents,
     signal,
+    supportsThinkingConfig(primaryModel),
+    timeoutMs,
   )
   if (primaryResult.text) {
     return { rawText: primaryResult.text, modelUsed: primaryModel }
@@ -556,8 +580,8 @@ export async function generateUltronReply(
     rawMessage: primaryResult.rawMessage || primaryResult.errorMessage || 'Unknown error',
   })
 
-  if (!primaryResult.canFallback) {
-    console.error('[ULTRON Gemini] Non-retryable failure:', attempts)
+  if (!primaryResult.canFallback || fastFailSet.has(primaryResult.status) || maxFallbacks === 0) {
+    console.warn('[ULTRON Gemini] Stopping Gemini retries for fast failover or non-retryable error:', attempts)
     throw new GeminiError(primaryResult.errorMessage || 'Unable to reach Gemini right now.', {
       status: primaryResult.status,
       rawMessage: primaryResult.rawMessage,
@@ -573,9 +597,11 @@ export async function generateUltronReply(
     Date.now() - cachedModels.fetchedAt < MODELS_CACHE_TTL_MS
 
   const triedModels = new Set<string>([primaryModel])
-  const candidateQueue = hasWarmCache
-    ? mergeFallbackOrder(curatedFallbacks, cachedModels!.models, primaryModel)
-    : curatedFallbacks.slice(0, MAX_FALLBACK_MODELS)
+  const candidateQueue = (
+    hasWarmCache
+      ? mergeFallbackOrder(curatedFallbacks, cachedModels!.models, primaryModel)
+      : curatedFallbacks
+  ).slice(0, maxFallbacks)
 
   let lastResult = primaryResult
 
@@ -595,7 +621,15 @@ export async function generateUltronReply(
 
     await sleepWithSignal(delayMs, signal)
 
-    const result = await requestGeminiModel(model, apiKey, systemInstruction, contents, signal)
+    const result = await requestGeminiModel(
+      model,
+      apiKey,
+      systemInstruction,
+      contents,
+      signal,
+      supportsThinkingConfig(model),
+      timeoutMs,
+    )
     if (result.text) {
       if (model !== primaryModel) {
         console.info(`[ULTRON Gemini] Succeeded using fallback model: ${model}`)
@@ -610,13 +644,13 @@ export async function generateUltronReply(
       rawMessage: result.rawMessage || result.errorMessage || 'Unknown error',
     })
 
-    if (!result.canFallback) {
+    if (!result.canFallback || fastFailSet.has(result.status)) {
       break
     }
   }
 
-  // 3. Only if all curated fallbacks failed and cache was cold, check /models for any extra live Flash model
-  if (!hasWarmCache && lastResult.canFallback) {
+  // 3. Only if all curated fallbacks failed, cache was cold, and discovery isn't skipped, check /models
+  if (!skipDiscovery && !hasWarmCache && lastResult.canFallback && !fastFailSet.has(lastResult.status)) {
     const discovered = await discoverFallbackFlashModels(apiKey, primaryModel, signal)
     const extraModel = discovered.find((m) => !triedModels.has(m))
     if (extraModel) {
@@ -635,6 +669,8 @@ export async function generateUltronReply(
         systemInstruction,
         contents,
         signal,
+        supportsThinkingConfig(extraModel),
+        timeoutMs,
       )
       if (extraResult.text) {
         console.info(`[ULTRON Gemini] Succeeded using discovered fallback model: ${extraModel}`)

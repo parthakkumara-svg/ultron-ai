@@ -29,6 +29,12 @@ import webbrowser
 from pathlib import Path
 from typing import Optional
 
+# Configure Qt WebEngine Chromium GPU flags BEFORE importing PyQt6 or creating QApplication
+os.environ.setdefault(
+    "QTWEBENGINE_CHROMIUM_FLAGS",
+    "--enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist --enable-webgl --disable-software-rasterizer",
+)
+
 from dotenv import load_dotenv
 from PyQt6.QtCore import QObject, QPoint, QPointF, QRectF, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import (
@@ -78,7 +84,8 @@ ULTRON_WEB_URL = os.getenv("ULTRON_WEB_URL", "https://ultron-ai-six-sigma.vercel
 
 BRIDGE_POLL_INTERVAL_MS = 180
 BRIDGE_TIMEOUT_SEC = 22.0
-BRIDGE_READY_WAIT_MS = 6000
+BRIDGE_READY_WAIT_MS = 10000
+FORCE_NO_BLUR = os.getenv("ULTRON_ORB_NO_BLUR", "").strip().lower() in ("1", "true", "yes")
 
 WAKE_WORD_VARIANTS = ("jaago", "jago", "jagu", "jaagu", "जागो")
 WAKE_PATTERNS = [
@@ -482,8 +489,10 @@ class MiniChatWindow(QWidget):
         self._always_on_top = True
         self._dragging = False
         self._drag_offset = QPoint()
+        self._load_started = False
         self._page_loaded = False
         self._bridge_ready = False
+        self._low_gfx_applied = False
         self._active_req_id: Optional[str] = None
         self._active_req_started = 0.0
         self._pending_query: Optional[tuple[str, str]] = None
@@ -503,12 +512,16 @@ class MiniChatWindow(QWidget):
         self._page = UltronWebPage(self._profile, self)
         self._view = QWebEngineView(self)
         self._view.setPage(self._page)
-        self._view.setStyleSheet("background-color: #050101; border-bottom-left-radius: 14px; border-bottom-right-radius: 14px;")
+        self._view.setStyleSheet(
+            "background-color: #050101; border-bottom-left-radius: 14px; border-bottom-right-radius: 14px;"
+        )
 
         settings = self._view.settings()
         settings.setAttribute(QWebEngineSettings.WebAttribute.LocalStorageEnabled, True)
         settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptEnabled, True)
         settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanOpenWindows, True)
+        settings.setAttribute(QWebEngineSettings.WebAttribute.Accelerated2dCanvasEnabled, True)
+        settings.setAttribute(QWebEngineSettings.WebAttribute.WebGLEnabled, True)
 
         self._build_ui()
 
@@ -521,17 +534,25 @@ class MiniChatWindow(QWidget):
         self._ready_timer.setInterval(350)
         self._ready_timer.timeout.connect(self._check_bridge_ready)
 
-        logger.info("Loading embedded Ultron web app: %s", self._web_url)
+        logger.info("Mini Chat initialized in lazy-load mode (defers loading until opened or queried).")
+
+    def _ensure_loaded(self) -> None:
+        if self._load_started:
+            return
+        self._load_started = True
+        logger.info("Lazy-loading embedded Ultron web app: %s", self._web_url)
         self._view.load(QUrl(self._web_url))
 
     def _build_ui(self) -> None:
         self._card = QWidget(self)
         self._card.setObjectName("miniChatCard")
+        # Avoid QGraphicsDropShadowEffect over a live QWebEngineView — on Windows 11 it forces
+        # per-frame GPU->CPU readback and software blur, causing heavy lag.
         self._card.setStyleSheet(
             """
             #miniChatCard {
-                background-color: rgba(8, 2, 3, 242);
-                border: 1px solid rgba(255, 34, 62, 130);
+                background-color: rgba(8, 2, 3, 250);
+                border: 1px solid rgba(255, 42, 68, 165);
                 border-radius: 16px;
             }
             """
@@ -542,10 +563,10 @@ class MiniChatWindow(QWidget):
         header.setFixedHeight(36)
         header.setStyleSheet(
             """
-            background-color: rgba(18, 4, 7, 230);
+            background-color: rgba(18, 4, 7, 245);
             border-top-left-radius: 15px;
             border-top-right-radius: 15px;
-            border-bottom: 1px solid rgba(255, 255, 255, 22);
+            border-bottom: 1px solid rgba(255, 255, 255, 24);
             """
         )
 
@@ -607,19 +628,98 @@ class MiniChatWindow(QWidget):
         card_layout.addWidget(self._view, 1)
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(8, 8, 8, 8)
+        outer.setContentsMargins(4, 4, 4, 4)
         outer.addWidget(self._card)
 
-        shadow = QGraphicsDropShadowEffect(self._card)
-        shadow.setBlurRadius(28)
-        shadow.setOffset(0, 8)
-        shadow.setColor(QColor(0, 0, 0, 185))
-        self._card.setGraphicsEffect(shadow)
+    def _set_page_animations_paused(self, paused: bool) -> None:
+        if not self._page_loaded:
+            return
+        js = (
+            "(() => {"
+            "  let s = document.getElementById('ultron-orb-pause-css');"
+            "  if (!s) {"
+            "    s = document.createElement('style');"
+            "    s.id = 'ultron-orb-pause-css';"
+            "    document.head && document.head.appendChild(s);"
+            "  }"
+            "  s.textContent = "
+            + json.dumps(
+                "*, *::before, *::after { animation-play-state: paused !important; transition: none !important; }"
+                if paused
+                else ""
+            )
+            + ";"
+            "})()"
+        )
+        self._page.runJavaScript(js)
+
+    def _apply_low_gfx_fallback(self, reason: str) -> None:
+        if self._low_gfx_applied:
+            return
+        self._low_gfx_applied = True
+        logger.info("Applying no-blur CSS fallback inside Mini Chat (%s).", reason)
+        css = (
+            "*, *::before, *::after {"
+            "  backdrop-filter: none !important;"
+            "  -webkit-backdrop-filter: none !important;"
+            "}"
+            ".ultron-grid-plane { filter: none !important; }"
+            ".glass-obsidian { background: rgba(12, 3, 5, 0.97) !important; }"
+        )
+        js = (
+            "(() => {"
+            "  let s = document.getElementById('ultron-orb-lowgfx-css');"
+            "  if (!s) {"
+            "    s = document.createElement('style');"
+            "    s.id = 'ultron-orb-lowgfx-css';"
+            "    document.head && document.head.appendChild(s);"
+            "  }"
+            f"  s.textContent = {json.dumps(css)};"
+            "})()"
+        )
+        self._page.runJavaScript(js)
+
+    def _detect_gpu_and_tune_css(self) -> None:
+        if FORCE_NO_BLUR:
+            self._apply_low_gfx_fallback("ULTRON_ORB_NO_BLUR=1")
+            return
+        probe_js = (
+            "(() => {"
+            "  try {"
+            "    const c = document.createElement('canvas');"
+            "    const gl = c.getContext('webgl') || c.getContext('experimental-webgl');"
+            "    if (!gl) return 'no-webgl';"
+            "    const ext = gl.getExtension('WEBGL_debug_renderer_info');"
+            "    const r = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : '';"
+            "    return r || 'webgl-ok';"
+            "  } catch (e) { return 'probe-error'; }"
+            "})()"
+        )
+
+        def _on_probe(renderer) -> None:
+            text = str(renderer or "").lower()
+            is_software = (
+                not text
+                or "no-webgl" in text
+                or "swiftshader" in text
+                or "llvmpipe" in text
+                or "software" in text
+                or "basic render driver" in text
+            )
+            logger.info("Mini Chat WebGL renderer: %s (software=%s)", renderer, is_software)
+            if is_software:
+                self._apply_low_gfx_fallback(f"software renderer: {renderer}")
+
+        self._page.runJavaScript(probe_js, _on_probe)
 
     def reload_app(self) -> None:
         self._bridge_ready = False
+        self._low_gfx_applied = False
         self._status_dot.setStyleSheet("color: #f59e0b; background: transparent; font-size: 9pt; border: none;")
-        self._view.reload()
+        if not self._load_started:
+            self._ensure_loaded()
+        else:
+            self._view.reload()
 
     def set_always_on_top(self, enabled: bool) -> None:
         self._always_on_top = enabled
@@ -630,10 +730,13 @@ class MiniChatWindow(QWidget):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        self._ensure_loaded()
+        self._set_page_animations_paused(False)
         self.visibility_changed.emit(True)
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
+        self._set_page_animations_paused(True)
         self.visibility_changed.emit(False)
 
     def position_near_orb(self, orb_widget: QWidget) -> None:
@@ -686,6 +789,9 @@ class MiniChatWindow(QWidget):
                 )
             return
 
+        self._detect_gpu_and_tune_css()
+        if not self.isVisible():
+            self._set_page_animations_paused(True)
         self._check_bridge_ready()
         if not self._bridge_ready:
             self._ready_timer.start()
@@ -713,13 +819,15 @@ class MiniChatWindow(QWidget):
     def submit_query(self, req_id: str, text: str) -> None:
         """Called on the Qt main thread to forward an orb voice query into the live web app."""
         self.cancel_active_request()
+        self._ensure_loaded()
         if not self._bridge_ready:
             self._pending_query = (req_id, text)
             self._active_req_id = req_id
             self._active_req_started = time.monotonic()
-            self._ready_timer.start()
+            if self._page_loaded:
+                self._ready_timer.start()
+                self._check_bridge_ready()
             self._poll_timer.start()
-            self._check_bridge_ready()
             return
         self._dispatch_to_js(req_id, text)
 
@@ -1150,10 +1258,12 @@ class UltronOrbOverlay(QWidget):
         self._controller.bridge_submit_requested.connect(self._mini_chat.submit_query)
         self._controller.bridge_cancel_requested.connect(self._mini_chat.cancel_active_request)
         self._mini_chat.bridge_completed.connect(self._controller.on_bridge_completed)
+        self._mini_chat.visibility_changed.connect(lambda _visible: self._sync_anim_timer())
 
+        self._last_tick = time.monotonic()
         self._anim_timer = QTimer(self)
         self._anim_timer.timeout.connect(self._tick_animation)
-        self._anim_timer.start(16)  # ~60fps
+        self._sync_anim_timer()
 
         self._anchor_bottom_right()
 
@@ -1164,19 +1274,36 @@ class UltronOrbOverlay(QWidget):
         avail = screen.availableGeometry()
         self.move(avail.right() - self.width() - 22, avail.bottom() - self.height() - 20)
 
-    def _tick_animation(self) -> None:
-        if self._state == STATE_THINKING:
-            self._phase += 0.095
-        elif self._state == STATE_SPEAKING:
-            self._phase += 0.14
-        elif self._state == STATE_LISTENING:
-            self._phase += 0.075
+    def _sync_anim_timer(self) -> None:
+        """Throttle orb repaints while Mini Chat is open or orb is IDLE so UI stays snappy."""
+        mini_open = self._mini_chat.isVisible()
+        if mini_open:
+            interval = 100 if self._state == STATE_IDLE else 66
         else:
-            self._phase += 0.025
+            interval = 33 if self._state == STATE_IDLE else 16
+
+        if not self._anim_timer.isActive() or self._anim_timer.interval() != interval:
+            self._anim_timer.start(interval)
+
+    def _tick_animation(self) -> None:
+        now = time.monotonic()
+        dt = min(max(now - self._last_tick, 0.008), 0.12)
+        self._last_tick = now
+        scale = dt / 0.016
+
+        if self._state == STATE_THINKING:
+            self._phase += 0.095 * scale
+        elif self._state == STATE_SPEAKING:
+            self._phase += 0.14 * scale
+        elif self._state == STATE_LISTENING:
+            self._phase += 0.075 * scale
+        else:
+            self._phase += 0.025 * scale
         self.update()
 
     def _on_state_changed(self, state: str) -> None:
         self._state = state
+        self._sync_anim_timer()
         self.update()
 
     def _on_subtitle_changed(self, header: str, body: str, auto_hide_ms: int) -> None:
@@ -1193,6 +1320,8 @@ class UltronOrbOverlay(QWidget):
             self._mini_chat.position_near_orb(self)
             self._mini_chat.show()
             self._mini_chat.raise_()
+            self._mini_chat.activateWindow()
+        self._sync_anim_timer()
 
     def _toggle_always_on_top(self) -> None:
         self._always_on_top = not self._always_on_top

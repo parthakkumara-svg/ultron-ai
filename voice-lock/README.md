@@ -67,9 +67,9 @@ Modern Chrome allows `https://ultron-ai-six-sigma.vercel.app` to reach `http://l
 
 ---
 
-## Standalone Floating Desktop Orb (`overlay.py` — No Browser Required)
+## Floating Desktop Orb (`overlay.py` — Live Web Sync)
 
-A frameless, translucent, always-on-top circular ULTRON orb anchored above the Windows 11 taskbar. Runs completely independently of `server.py`.
+A frameless, translucent, always-on-top circular ULTRON orb anchored above the Windows 11 taskbar. Embeds your live deployed web app (`https://ultron-ai-six-sigma.vercel.app`) via a persistent `QWebEngineView` bridge (`window.__ultronBridge`), so **all orb voice commands use your web Ultron brain, Gmail/Calendar/YouTube tools, Smart Notes, and sync directly into web Memory chat history**.
 
 ### Setup (Windows PowerShell)
 
@@ -81,15 +81,7 @@ pip install -r requirements-orb.txt
 copy .env.example .env
 ```
 
-Edit `voice-lock\.env` and add your keys:
-
-```env
-GEMINI_API_KEY=AIza...
-ELEVENLABS_API_KEY=sk_...
-ELEVENLABS_VOICE_ID=...
-```
-
-> If `ELEVENLABS_API_KEY` or `ELEVENLABS_VOICE_ID` is omitted (or out of quota), the orb falls back automatically to **Windows SAPI (`pyttsx3`)**.
+Optional: add `ELEVENLABS_API_KEY` and `ELEVENLABS_VOICE_ID` to `voice-lock\.env` for local ElevenLabs speech playback (otherwise it falls back automatically to **Windows SAPI `pyttsx3`**).
 
 ### Launch Silently (No Console Window)
 
@@ -99,9 +91,17 @@ Double-click `start-orb.bat` or run:
 .\start-orb.bat
 ```
 
-- **Click** the orb to start/stop listening or interrupt speaking.
-- **Say `"Jaago"`** (variants: `jaago`, `jago`, `jagu`, `jaagu`, `जागो`) for hands-free voice queries.
+### One-Time Sign-In Inside Mini Chat
+
+1. Right-click the orb → **Show Mini Chat**.
+2. Open **Settings (⚙️)** inside the Mini Chat panel and add your Gemini API key (and Google Workspace Client ID if you use Gmail/Calendar/YouTube).
+3. Your keys, Google session, and all orb + chat history persist inside `voice-lock\.orb-web-profile\` across restarts.
+
+### Controls
+
+- **Click** the orb to start/stop listening or interrupt speaking/thinking.
+- **Say `"Jaago"`** (variants: `jaago`, `jago`, `jagu`, `jaagu`, `जागो`) for hands-free voice queries synced straight into the web chat history.
 - **Drag** the orb anywhere on screen (the subtitle pill follows right above it).
-- **Right-click** for: *Start/Stop Listening*, *Open Full Web Ultron*, *Toggle Always on Top*, and *Quit*.
+- **Right-click** for: *Start/Stop Listening*, *Show/Hide Mini Chat*, *Open Full Web Ultron*, *Toggle Always on Top*, and *Quit*.
 - Diagnostic logs are written safely to `voice-lock\overlay.log`.
 

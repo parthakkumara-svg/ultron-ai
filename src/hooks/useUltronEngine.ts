@@ -115,6 +115,39 @@ function openUrlInNewTab(url: string): OpenTabStatus {
 
 export type WakeStatus = 'off' | 'armed' | 'paused' | 'unavailable'
 
+export interface UltronBridgeResult {
+  status: 'pending' | 'done' | 'error'
+  reply: string
+  speechText?: string
+  modelUsed?: string
+  error?: string
+  hasGeminiKey: boolean
+  updatedAt: number
+}
+
+export interface UltronBridgeState {
+  assistantState: AssistantState
+  messageCount: number
+  hasGeminiKey: boolean
+  hasGoogleSession: boolean
+}
+
+declare global {
+  interface Window {
+    __ultronBridge?: {
+      ready: true
+      submitCommand: (
+        requestId: string,
+        text: string,
+        options?: { skipTts?: boolean },
+      ) => boolean
+      pollResult: (requestId: string) => UltronBridgeResult | null
+      getState: () => UltronBridgeState
+      stop: () => void
+    }
+  }
+}
+
 const WAKE_RESTART_DELAY_MS = 300
 
 export function useUltronEngine() {
@@ -945,17 +978,37 @@ export function useUltronEngine() {
     async (
       rawInput: string,
       preMatched?: {
-        intent: LocalSiteIntent
-        openStatus: OpenTabStatus
-        isUserGesture: boolean
+        intent?: LocalSiteIntent
+        openStatus?: OpenTabStatus
+        isUserGesture?: boolean
+        skipTts?: boolean
+        onTurnComplete?: (result: {
+          status: 'done' | 'error'
+          reply: string
+          speechText?: string
+          modelUsed?: string
+          error?: string
+        }) => void
       },
     ) => {
+      const skipTts = Boolean(preMatched?.skipTts)
+      const notifyComplete = (result: {
+        status: 'done' | 'error'
+        reply: string
+        speechText?: string
+        modelUsed?: string
+        error?: string
+      }) => {
+        preMatched?.onTurnComplete?.(result)
+      }
+
       const prompt = rawInput.trim()
       if (!prompt) {
         setRetryStatus(null)
         setAssistantState('IDLE')
         setLiveTranscript('')
         scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
+        notifyComplete({ status: 'done', reply: '' })
         return
       }
 
@@ -969,6 +1022,7 @@ export function useUltronEngine() {
         stateRef.current = 'IDLE'
         setAssistantState('IDLE')
         scheduleWakeRestart(WAKE_RESTART_DELAY_MS)
+        notifyComplete({ status: 'done', reply: '' })
         return
       }
 
@@ -1012,23 +1066,31 @@ export function useUltronEngine() {
         }
         setMessages((prev) => [...prev, userMessage, modelMessage].slice(-MAX_STORED_MESSAGES))
 
-        stateRef.current = 'SPEAKING'
-        setAssistantState('SPEAKING')
-        setLiveTranscript('')
+        notifyComplete({
+          status: 'done',
+          reply: localSite.displayText,
+          speechText: localSite.spokenText,
+        })
 
         try {
-          await ttsEngine.speak({
-            text: localSite.spokenText,
-            settings: settingsRef.current,
-            onFallbackNotice: (title, message) => {
-              pushToast({
-                kind: 'warning',
-                title,
-                message,
-                durationMs: 6500,
-              })
-            },
-          })
+          if (!skipTts) {
+            stateRef.current = 'SPEAKING'
+            setAssistantState('SPEAKING')
+            setLiveTranscript('')
+
+            await ttsEngine.speak({
+              text: localSite.spokenText,
+              settings: settingsRef.current,
+              onFallbackNotice: (title, message) => {
+                pushToast({
+                  kind: 'warning',
+                  title,
+                  message,
+                  durationMs: 6500,
+                })
+              },
+            })
+          }
         } finally {
           if (myTurnId === turnIdRef.current) {
             if (requestAbortRef.current === abortController) {
@@ -1063,7 +1125,10 @@ export function useUltronEngine() {
         const localGmail = matchLocalGmailIntent(prompt)
         if (localGmail) {
           const googleResult = await runGoogleAction(localGmail, prompt, abortController.signal)
-          if (myTurnId !== turnIdRef.current) return
+          if (myTurnId !== turnIdRef.current) {
+            notifyComplete({ status: 'done', reply: '' })
+            return
+          }
 
           const modelMessage: ChatMessage = {
             id: makeId('msg-m'),
@@ -1076,22 +1141,31 @@ export function useUltronEngine() {
           }
           setMessages((prev) => [...prev, modelMessage].slice(-MAX_STORED_MESSAGES))
 
-          stateRef.current = 'SPEAKING'
-          setAssistantState('SPEAKING')
-          setLiveTranscript('')
-
-          await ttsEngine.speak({
-            text: googleResult.spokenText,
-            settings: settingsRef.current,
-            onFallbackNotice: (title, message) => {
-              pushToast({
-                kind: 'warning',
-                title,
-                message,
-                durationMs: 6500,
-              })
-            },
+          notifyComplete({
+            status: 'done',
+            reply: googleResult.spokenText,
+            speechText: googleResult.spokenText,
+            modelUsed: googleResult.modelUsed,
           })
+
+          if (!skipTts) {
+            stateRef.current = 'SPEAKING'
+            setAssistantState('SPEAKING')
+            setLiveTranscript('')
+
+            await ttsEngine.speak({
+              text: googleResult.spokenText,
+              settings: settingsRef.current,
+              onFallbackNotice: (title, message) => {
+                pushToast({
+                  kind: 'warning',
+                  title,
+                  message,
+                  durationMs: 6500,
+                })
+              },
+            })
+          }
           return
         }
 
@@ -1107,7 +1181,10 @@ export function useUltronEngine() {
           },
         )
 
-        if (myTurnId !== turnIdRef.current) return
+        if (myTurnId !== turnIdRef.current) {
+          notifyComplete({ status: 'done', reply: '' })
+          return
+        }
         setRetryStatus(null)
 
         if (result.modelUsed !== GEMINI_MODELS[0]) {
@@ -1148,7 +1225,10 @@ export function useUltronEngine() {
               prompt,
               abortController.signal,
             )
-            if (myTurnId !== turnIdRef.current) return
+            if (myTurnId !== turnIdRef.current) {
+              notifyComplete({ status: 'done', reply: '' })
+              return
+            }
             finalDisplayText = googleResult.spokenText
             finalSpeechText = googleResult.spokenText
             resultData = googleResult.resultData
@@ -1182,25 +1262,40 @@ export function useUltronEngine() {
         }
         setMessages((prev) => [...prev, modelMessage].slice(-MAX_STORED_MESSAGES))
 
-        stateRef.current = 'SPEAKING'
-        setAssistantState('SPEAKING')
-        setLiveTranscript('')
-
-        await ttsEngine.speak({
-          text: finalSpeechText,
-          settings: settingsRef.current,
-          onFallbackNotice: (title, message) => {
-            pushToast({
-              kind: 'warning',
-              title,
-              message,
-              durationMs: 6500,
-            })
-          },
+        notifyComplete({
+          status: 'done',
+          reply: finalDisplayText,
+          speechText: finalSpeechText,
+          modelUsed: finalModelUsed,
         })
+
+        if (!skipTts) {
+          stateRef.current = 'SPEAKING'
+          setAssistantState('SPEAKING')
+          setLiveTranscript('')
+
+          await ttsEngine.speak({
+            text: finalSpeechText,
+            settings: settingsRef.current,
+            onFallbackNotice: (title, message) => {
+              pushToast({
+                kind: 'warning',
+                title,
+                message,
+                durationMs: 6500,
+              })
+            },
+          })
+        }
       } catch (err) {
-        if (myTurnId !== turnIdRef.current) return
-        if (abortController.signal.aborted) return
+        if (myTurnId !== turnIdRef.current) {
+          notifyComplete({ status: 'done', reply: '' })
+          return
+        }
+        if (abortController.signal.aborted) {
+          notifyComplete({ status: 'error', reply: '', error: 'Request cancelled.' })
+          return
+        }
 
         const friendlyMessage =
           err instanceof GeminiError
@@ -1222,6 +1317,11 @@ export function useUltronEngine() {
           title: errorTitle,
           message: friendlyMessage,
           durationMs: 10000,
+        })
+        notifyComplete({
+          status: 'error',
+          reply: friendlyMessage,
+          error: friendlyMessage,
         })
       } finally {
         if (myTurnId === turnIdRef.current) {
@@ -2258,6 +2358,75 @@ export function useUltronEngine() {
       })
     }
   }, [playConfirmChimeIfEnabled, pushToast])
+
+  // Expose a lightweight JS bridge for the desktop PyQt6 orb (voice-lock/overlay.py)
+  // so spoken desktop queries run through the live web Ultron brain and sync into Memory.
+  useEffect(() => {
+    const results = new Map<string, UltronBridgeResult>()
+
+    const pruneOldResults = () => {
+      const cutoff = Date.now() - 60000
+      for (const [id, entry] of results.entries()) {
+        if (entry.updatedAt < cutoff) {
+          results.delete(id)
+        }
+      }
+    }
+
+    window.__ultronBridge = {
+      ready: true,
+      submitCommand: (requestId: string, text: string, options?: { skipTts?: boolean }) => {
+        const cleanId = String(requestId || '').trim()
+        const cleanText = String(text || '').trim()
+        if (!cleanId || !cleanText) return false
+
+        pruneOldResults()
+        const hasGeminiKey = settingsRef.current.geminiApiKey.trim().length > 0
+        results.set(cleanId, {
+          status: 'pending',
+          reply: '',
+          hasGeminiKey,
+          updatedAt: Date.now(),
+        })
+
+        void processUserPrompt(cleanText, {
+          skipTts: options?.skipTts ?? true,
+          onTurnComplete: (res) => {
+            results.set(cleanId, {
+              status: res.status,
+              reply: res.reply,
+              speechText: res.speechText,
+              modelUsed: res.modelUsed,
+              error: res.error,
+              hasGeminiKey: settingsRef.current.geminiApiKey.trim().length > 0,
+              updatedAt: Date.now(),
+            })
+          },
+        })
+        return true
+      },
+      pollResult: (requestId: string) => {
+        const entry = results.get(requestId) ?? null
+        if (entry && entry.status !== 'pending') {
+          results.delete(requestId)
+        }
+        return entry
+      },
+      getState: () => ({
+        assistantState: stateRef.current,
+        messageCount: messagesRef.current.length,
+        hasGeminiKey: settingsRef.current.geminiApiKey.trim().length > 0,
+        hasGoogleSession: isSessionValid(googleSessionRef.current),
+      }),
+      stop: () => {
+        stopAll()
+      },
+    }
+
+    return () => {
+      delete window.__ultronBridge
+    }
+  }, [processUserPrompt, stopAll])
 
   return {
     settings,

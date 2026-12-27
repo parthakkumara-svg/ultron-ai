@@ -1,6 +1,6 @@
 PyQt6>=6.7.0
+PyQt6-WebEngine>=6.7.0
 SpeechRecognition>=3.10.4
-google-genai>=1.0.0
 requests>=2.32.0
 python-dotenv>=1.0.1
 pygame>=2.6.0

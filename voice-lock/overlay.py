@@ -1,12 +1,21 @@
 """ULTRON standalone floating desktop voice assistant orb for Windows 11.
 
-No browser or local FastAPI server required.
-Load API keys from voice-lock/.env and launch silently with voice-lock/start-orb.bat.
+Embeds the live deployed ULTRON web app (https://ultron-ai-six-sigma.vercel.app)
+inside a persistent PyQt6 QWebEngineView bridge so every spoken orb command:
+  - Uses the web app's Gemini brain, memory, Gmail/Calendar/YouTube tools, and settings
+  - Syncs automatically into the web chat history (localStorage)
+  - Never duplicates Gemini calls inside Python
+
+Optional API keys in voice-lock/.env are used ONLY for local ElevenLabs TTS playback
+(falls back automatically to Windows SAPI pyttsx3 if unset or out of quota).
+
+Launch silently with voice-lock/start-orb.bat (pythonw.exe, no console window).
 """
 
 from __future__ import annotations
 
 import io
+import json
 import logging
 import math
 import os
@@ -15,12 +24,13 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 import webbrowser
 from pathlib import Path
 from typing import Optional
 
 from dotenv import load_dotenv
-from PyQt6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, pyqtSignal, QObject
+from PyQt6.QtCore import QObject, QPoint, QPointF, QRectF, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import (
     QAction,
     QBrush,
@@ -34,11 +44,15 @@ from PyQt6.QtGui import (
     QPen,
     QRadialGradient,
 )
+from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
+from PyQt6.QtWebEngineWidgets import QWebEngineView
 from PyQt6.QtWidgets import (
     QApplication,
     QGraphicsDropShadowEffect,
+    QHBoxLayout,
     QLabel,
     QMenu,
+    QPushButton,
     QVBoxLayout,
     QWidget,
 )
@@ -46,10 +60,11 @@ from PyQt6.QtWidgets import (
 BASE_DIR = Path(__file__).resolve().parent
 ENV_PATH = BASE_DIR / ".env"
 LOG_PATH = BASE_DIR / "overlay.log"
+PROFILE_DIR = BASE_DIR / ".orb-web-profile"
 
 load_dotenv(ENV_PATH)
 
-# Configure safe file logging so pythonw.exe (where stdout/stderr are None) never crashes
+# Safe file logging so pythonw.exe (where stdout/stderr are None) never crashes
 logging.basicConfig(
     filename=str(LOG_PATH),
     level=logging.INFO,
@@ -57,24 +72,15 @@ logging.basicConfig(
 )
 logger = logging.getLogger("ultron-orb")
 
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 ELEVENLABS_API_KEY = os.getenv("ELEVENLABS_API_KEY", "").strip()
 ELEVENLABS_VOICE_ID = os.getenv("ELEVENLABS_VOICE_ID", "").strip()
 ULTRON_WEB_URL = os.getenv("ULTRON_WEB_URL", "https://ultron-ai-six-sigma.vercel.app").strip()
-PREFERRED_GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
 
-GEMINI_MODEL_FALLBACKS = [
-    m
-    for idx, m in enumerate([PREFERRED_GEMINI_MODEL, "gemini-2.5-flash", "gemini-2.0-flash"])
-    if m and m not in [PREFERRED_GEMINI_MODEL, "gemini-2.5-flash", "gemini-2.0-flash"][:idx]
-]
+BRIDGE_POLL_INTERVAL_MS = 180
+BRIDGE_TIMEOUT_SEC = 22.0
+BRIDGE_READY_WAIT_MS = 6000
 
-SYSTEM_PROMPT = (
-    "You are Ultron, reply concisely in 1-2 crisp sentences in natural Hinglish "
-    "with no markdown or emojis."
-)
-
-WAKE_WORD_VARIANTS = ("jaago", "jago", "jagu", "jaagu")
+WAKE_WORD_VARIANTS = ("jaago", "jago", "jagu", "jaagu", "जागो")
 WAKE_PATTERNS = [
     re.compile(
         r"\b(?:hey|hay|hi|hello|ok|okay|yo|oye|are|arre|sun|suno|ultron)?\s*"
@@ -99,13 +105,12 @@ STATE_SPEAKING = "SPEAKING"
 
 
 def sanitize_for_speech(text: str) -> str:
-    """Strip markdown, URLs, and emojis so speech output stays clean."""
+    """Strip markdown, URLs, and emojis so speech output stays crisp."""
     cleaned = re.sub(r"```[\s\S]*?```", " ", text)
     cleaned = re.sub(r"`([^`]*)`", r"\1", cleaned)
     cleaned = re.sub(r"\[([^\]]+)\]\((?:https?://[^)]+)\)", r"\1", cleaned)
     cleaned = re.sub(r"https?://\S+", "", cleaned)
     cleaned = re.sub(r"[*_#~`>|]+", "", cleaned)
-    # Remove common emoji / pictograph Unicode blocks
     cleaned = re.sub(
         r"[\U0001F300-\U0001FAFF\U00002600-\U000027BF\uFE0F\u200D]+",
         "",
@@ -129,17 +134,21 @@ def match_wake_word(transcript: str) -> tuple[bool, str]:
 
 
 # ---------------------------------------------------------------------------
-# Audio Capture (SpeechRecognition + PyAudio, with sounddevice fallback)
+# Audio Capture (SpeechRecognition + PyAudio, cached sounddevice fallback)
 # ---------------------------------------------------------------------------
 
+_pyaudio_available: Optional[bool] = None
+_ambient_calibrated = False
+
+
 def _record_audio_with_sounddevice(
-    duration_sec: float = 5.5,
-    silence_stop_sec: float = 1.2,
+    duration_sec: float = 5.0,
+    silence_stop_sec: float = 1.0,
     sample_rate: int = 16000,
     stop_event: Optional[threading.Event] = None,
     rms_threshold: float = 0.012,
 ):
-    """Fallback recorder using sounddevice so Windows users don't strictly need PyAudio."""
+    """Lightweight fallback recorder using sounddevice when PyAudio is absent."""
     import numpy as np
     import sounddevice as sd
     import speech_recognition as sr
@@ -183,24 +192,22 @@ def _record_audio_with_sounddevice(
     return sr.AudioData(int16_bytes, sample_rate, 2)
 
 
-_pyaudio_available: Optional[bool] = None
-
-
 def capture_utterance(
     recognizer,
-    timeout: float = 5.0,
-    phrase_time_limit: float = 8.0,
+    timeout: float = 4.0,
+    phrase_time_limit: float = 7.5,
     stop_event: Optional[threading.Event] = None,
 ):
     """Capture one utterance using PyAudio if available, else sounddevice."""
-    global _pyaudio_available
+    global _pyaudio_available, _ambient_calibrated
     import speech_recognition as sr
 
     if _pyaudio_available is not False:
         try:
             with sr.Microphone() as source:
-                if _pyaudio_available is None:
-                    recognizer.adjust_for_ambient_noise(source, duration=0.25)
+                if not _ambient_calibrated:
+                    recognizer.adjust_for_ambient_noise(source, duration=0.2)
+                    _ambient_calibrated = True
                 _pyaudio_available = True
                 return recognizer.listen(
                     source,
@@ -215,7 +222,7 @@ def capture_utterance(
 
     return _record_audio_with_sounddevice(
         duration_sec=phrase_time_limit,
-        silence_stop_sec=1.2,
+        silence_stop_sec=1.0,
         stop_event=stop_event,
     )
 
@@ -236,64 +243,7 @@ def transcribe_audio(recognizer, audio, language: str = "en-IN") -> str:
 
 
 # ---------------------------------------------------------------------------
-# Gemini AI Client (google-genai)
-# ---------------------------------------------------------------------------
-
-class UltronBrain:
-    def __init__(self, api_key: str) -> None:
-        self.api_key = api_key
-        self._client = None
-        self._history: list[tuple[str, str]] = []
-
-    def _get_client(self):
-        if self._client is None and self.api_key:
-            from google import genai
-
-            self._client = genai.Client(api_key=self.api_key)
-        return self._client
-
-    def ask(self, prompt: str) -> str:
-        if not self.api_key:
-            return "Gemini API key missing hai boss. voice-lock/.env mein GEMINI_API_KEY set karo."
-
-        from google.genai import types
-
-        client = self._get_client()
-        contents = []
-        for user_msg, model_msg in self._history[-6:]:
-            contents.append(types.Content(role="user", parts=[types.Part(text=user_msg)]))
-            contents.append(types.Content(role="model", parts=[types.Part(text=model_msg)]))
-        contents.append(types.Content(role="user", parts=[types.Part(text=prompt)]))
-
-        config = types.GenerateContentConfig(
-            system_instruction=SYSTEM_PROMPT,
-            max_output_tokens=200,
-        )
-
-        last_err: Optional[Exception] = None
-        for model_name in GEMINI_MODEL_FALLBACKS:
-            try:
-                response = client.models.generate_content(
-                    model=model_name,
-                    contents=contents,
-                    config=config,
-                )
-                reply = sanitize_for_speech((response.text or "").strip())
-                if reply:
-                    self._history.append((prompt, reply))
-                    self._history = self._history[-6:]
-                    logger.info("Gemini (%s) replied: %s", model_name, reply)
-                    return reply
-            except Exception as exc:
-                last_err = exc
-                logger.warning("Gemini model %s failed: %s", model_name, exc)
-
-        logger.error("All Gemini models failed: %s", last_err)
-        return "Abhi Gemini se connection nahi ho paya boss. Thodi der baad try karo."
-
-
-# ---------------------------------------------------------------------------
-# Speech Synthesis (ElevenLabs via pygame, with pyttsx3 Windows SAPI fallback)
+# Local TTS Playback (ElevenLabs via pygame, Windows SAPI pyttsx3 fallback)
 # ---------------------------------------------------------------------------
 
 class UltronSpeaker:
@@ -342,8 +292,7 @@ class UltronSpeaker:
 
         tmp_path: Optional[str] = None
         try:
-            # Tiny lead-in silence prevents Bluetooth/speakers clipping the opening syllable
-            time.sleep(0.15)
+            time.sleep(0.12)
             if self._stop_event.is_set():
                 return True
 
@@ -401,7 +350,7 @@ class UltronSpeaker:
                         "use_speaker_boost": True,
                     },
                 },
-                timeout=18,
+                timeout=15,
             )
             if resp.status_code != 200:
                 logger.warning(
@@ -438,7 +387,6 @@ class UltronSpeaker:
             engine.setProperty("rate", 182)
             engine.setProperty("volume", 1.0)
 
-            # Prefer Indian English / Hindi Windows SAPI voice if installed
             try:
                 voices = engine.getProperty("voices") or []
                 for voice in voices:
@@ -476,21 +424,412 @@ class UltronSpeaker:
 
 
 # ---------------------------------------------------------------------------
-# Background Voice Worker Controller
+# Embedded QWebEngineView Bridge + Expandable Mini Chat Window
+# ---------------------------------------------------------------------------
+
+class UltronWebPage(QWebEnginePage):
+    """Routes external target=_blank links to the user's browser while keeping app/OAuth inside."""
+
+    def __init__(self, profile: QWebEngineProfile, parent: Optional[QObject] = None) -> None:
+        super().__init__(profile, parent)
+        self.featurePermissionRequested.connect(self._on_permission_requested)
+
+    def _on_permission_requested(self, origin: QUrl, feature: QWebEnginePage.Feature) -> None:
+        if feature == QWebEnginePage.Feature.MediaAudioCapture:
+            self.setFeaturePermission(
+                origin,
+                feature,
+                QWebEnginePage.PermissionPolicy.PermissionGrantedByUser,
+            )
+        else:
+            self.setFeaturePermission(
+                origin,
+                feature,
+                QWebEnginePage.PermissionPolicy.PermissionDeniedByUser,
+            )
+
+    def createWindow(self, _window_type: QWebEnginePage.WebWindowType) -> Optional[QWebEnginePage]:
+        # Capture new-tab URLs (YouTube, Gmail, Calendar links) and open cleanly in default browser
+        proxy_page = QWebEnginePage(self.profile(), self)
+
+        def _open_external(url: QUrl) -> None:
+            href = url.toString()
+            if href and href != "about:blank":
+                webbrowser.open(href)
+            proxy_page.deleteLater()
+
+        proxy_page.urlChanged.connect(_open_external)
+        return proxy_page
+
+
+class MiniChatWindow(QWidget):
+    """Translucent floating mini chat panel hosting the live Ultron web app."""
+
+    visibility_changed = pyqtSignal(bool)
+    bridge_ready_changed = pyqtSignal(bool)
+    bridge_completed = pyqtSignal(str, dict)  # (request_id, result_dict)
+
+    def __init__(self, web_url: str, app_parent: Optional[QObject] = None) -> None:
+        super().__init__(
+            None,
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.Tool
+            | Qt.WindowType.WindowStaysOnTopHint,
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.resize(410, 580)
+        self._web_url = web_url
+        self._always_on_top = True
+        self._dragging = False
+        self._drag_offset = QPoint()
+        self._page_loaded = False
+        self._bridge_ready = False
+        self._active_req_id: Optional[str] = None
+        self._active_req_started = 0.0
+        self._pending_query: Optional[tuple[str, str]] = None
+
+        # Persistent disk profile so localStorage (keys, OAuth token, Memory history) survives restarts
+        PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+        cache_dir = PROFILE_DIR / "cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+
+        self._profile = QWebEngineProfile("ultron_orb_profile", app_parent or self)
+        self._profile.setPersistentStoragePath(str(PROFILE_DIR))
+        self._profile.setCachePath(str(cache_dir))
+        self._profile.setPersistentCookiesPolicy(
+            QWebEngineProfile.PersistentCookiesPolicy.ForcePersistentCookies
+        )
+
+        self._page = UltronWebPage(self._profile, self)
+        self._view = QWebEngineView(self)
+        self._view.setPage(self._page)
+        self._view.setStyleSheet("background-color: #050101; border-bottom-left-radius: 14px; border-bottom-right-radius: 14px;")
+
+        settings = self._view.settings()
+        settings.setAttribute(QWebEngineSettings.WebAttribute.LocalStorageEnabled, True)
+        settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptEnabled, True)
+        settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanOpenWindows, True)
+
+        self._build_ui()
+
+        self._page.loadFinished.connect(self._on_load_finished)
+        self._poll_timer = QTimer(self)
+        self._poll_timer.setInterval(BRIDGE_POLL_INTERVAL_MS)
+        self._poll_timer.timeout.connect(self._poll_active_request)
+
+        self._ready_timer = QTimer(self)
+        self._ready_timer.setInterval(350)
+        self._ready_timer.timeout.connect(self._check_bridge_ready)
+
+        logger.info("Loading embedded Ultron web app: %s", self._web_url)
+        self._view.load(QUrl(self._web_url))
+
+    def _build_ui(self) -> None:
+        self._card = QWidget(self)
+        self._card.setObjectName("miniChatCard")
+        self._card.setStyleSheet(
+            """
+            #miniChatCard {
+                background-color: rgba(8, 2, 3, 242);
+                border: 1px solid rgba(255, 34, 62, 130);
+                border-radius: 16px;
+            }
+            """
+        )
+
+        # Compact draggable header bar
+        header = QWidget(self._card)
+        header.setFixedHeight(36)
+        header.setStyleSheet(
+            """
+            background-color: rgba(18, 4, 7, 230);
+            border-top-left-radius: 15px;
+            border-top-right-radius: 15px;
+            border-bottom: 1px solid rgba(255, 255, 255, 22);
+            """
+        )
+
+        self._status_dot = QLabel("●", header)
+        self._status_dot.setStyleSheet("color: #f59e0b; background: transparent; font-size: 9pt; border: none;")
+
+        title = QLabel("ULTRON · LIVE SYNC", header)
+        title.setFont(QFont("Segoe UI", 8, QFont.Weight.DemiBold))
+        title.setStyleSheet("color: rgba(248, 240, 242, 235); background: transparent; letter-spacing: 1px; border: none;")
+
+        btn_style = """
+            QPushButton {
+                background: rgba(255, 255, 255, 10);
+                color: rgba(255, 255, 255, 200);
+                border: 1px solid rgba(255, 255, 255, 24);
+                border-radius: 6px;
+                padding: 2px 7px;
+                font-size: 8pt;
+            }
+            QPushButton:hover {
+                background: rgba(255, 26, 53, 85);
+                border-color: rgba(255, 68, 92, 180);
+                color: #ffffff;
+            }
+        """
+
+        reload_btn = QPushButton("↻", header)
+        reload_btn.setToolTip("Reload web Ultron")
+        reload_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        reload_btn.setStyleSheet(btn_style)
+        reload_btn.clicked.connect(self.reload_app)
+
+        popout_btn = QPushButton("↗", header)
+        popout_btn.setToolTip("Open full web app in browser")
+        popout_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        popout_btn.setStyleSheet(btn_style)
+        popout_btn.clicked.connect(lambda: webbrowser.open(self._web_url))
+
+        close_btn = QPushButton("×", header)
+        close_btn.setToolTip("Hide Mini Chat")
+        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        close_btn.setStyleSheet(btn_style)
+        close_btn.clicked.connect(self.hide)
+
+        hdr_layout = QHBoxLayout(header)
+        hdr_layout.setContentsMargins(12, 0, 8, 0)
+        hdr_layout.setSpacing(6)
+        hdr_layout.addWidget(self._status_dot)
+        hdr_layout.addWidget(title)
+        hdr_layout.addStretch(1)
+        hdr_layout.addWidget(reload_btn)
+        hdr_layout.addWidget(popout_btn)
+        hdr_layout.addWidget(close_btn)
+
+        card_layout = QVBoxLayout(self._card)
+        card_layout.setContentsMargins(1, 1, 1, 1)
+        card_layout.setSpacing(0)
+        card_layout.addWidget(header)
+        card_layout.addWidget(self._view, 1)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(8, 8, 8, 8)
+        outer.addWidget(self._card)
+
+        shadow = QGraphicsDropShadowEffect(self._card)
+        shadow.setBlurRadius(28)
+        shadow.setOffset(0, 8)
+        shadow.setColor(QColor(0, 0, 0, 185))
+        self._card.setGraphicsEffect(shadow)
+
+    def reload_app(self) -> None:
+        self._bridge_ready = False
+        self._status_dot.setStyleSheet("color: #f59e0b; background: transparent; font-size: 9pt; border: none;")
+        self._view.reload()
+
+    def set_always_on_top(self, enabled: bool) -> None:
+        self._always_on_top = enabled
+        was_visible = self.isVisible()
+        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, enabled)
+        if was_visible:
+            self.show()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.visibility_changed.emit(True)
+
+    def hideEvent(self, event) -> None:
+        super().hideEvent(event)
+        self.visibility_changed.emit(False)
+
+    def position_near_orb(self, orb_widget: QWidget) -> None:
+        screen = orb_widget.screen() or QGuiApplication.primaryScreen()
+        if screen is None:
+            return
+        avail = screen.availableGeometry()
+        orb_geo = orb_widget.frameGeometry()
+        x = orb_geo.right() - self.width() + 12
+        y = orb_geo.top() - self.height() - 6
+        x = max(avail.left() + 8, min(x, avail.right() - self.width() - 8))
+        y = max(avail.top() + 8, min(y, avail.bottom() - self.height() - 8))
+        self.move(x, y)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and event.position().y() <= 46:
+            self._dragging = True
+            self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self._dragging:
+            self.move(event.globalPosition().toPoint() - self._drag_offset)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        self._dragging = False
+        super().mouseReleaseEvent(event)
+
+    def _on_load_finished(self, ok: bool) -> None:
+        self._page_loaded = ok
+        if not ok:
+            self._bridge_ready = False
+            self._status_dot.setStyleSheet("color: #ff2c48; background: transparent; font-size: 9pt; border: none;")
+            logger.warning("Failed to load %s inside QWebEngineView.", self._web_url)
+            if self._pending_query:
+                req_id, _ = self._pending_query
+                self._pending_query = None
+                self.bridge_completed.emit(
+                    req_id,
+                    {
+                        "status": "error",
+                        "reply": "Web Ultron load nahi ho paya. Internet check karke reload karo.",
+                        "hasGeminiKey": False,
+                    },
+                )
+            return
+
+        self._check_bridge_ready()
+        if not self._bridge_ready:
+            self._ready_timer.start()
+
+    def _check_bridge_ready(self) -> None:
+        def _cb(ready) -> None:
+            if ready:
+                self._bridge_ready = True
+                self._ready_timer.stop()
+                self._status_dot.setStyleSheet(
+                    "color: #34d399; background: transparent; font-size: 9pt; border: none;"
+                )
+                self.bridge_ready_changed.emit(True)
+                logger.info("Connected to window.__ultronBridge on %s", self._web_url)
+                if self._pending_query:
+                    req_id, query = self._pending_query
+                    self._pending_query = None
+                    self._dispatch_to_js(req_id, query)
+
+        self._page.runJavaScript(
+            "Boolean(window.__ultronBridge && window.__ultronBridge.ready)",
+            _cb,
+        )
+
+    def submit_query(self, req_id: str, text: str) -> None:
+        """Called on the Qt main thread to forward an orb voice query into the live web app."""
+        self.cancel_active_request()
+        if not self._bridge_ready:
+            self._pending_query = (req_id, text)
+            self._active_req_id = req_id
+            self._active_req_started = time.monotonic()
+            self._ready_timer.start()
+            self._poll_timer.start()
+            self._check_bridge_ready()
+            return
+        self._dispatch_to_js(req_id, text)
+
+    def _dispatch_to_js(self, req_id: str, text: str) -> None:
+        self._active_req_id = req_id
+        self._active_req_started = time.monotonic()
+        js = (
+            f"(() => {{"
+            f"  if (!window.__ultronBridge) return false;"
+            f"  return window.__ultronBridge.submitCommand({json.dumps(req_id)}, {json.dumps(text)}, {{ skipTts: true }});"
+            f"}})()"
+        )
+
+        def _after_submit(accepted) -> None:
+            if self._active_req_id != req_id:
+                return
+            if not accepted:
+                self._finish_request(
+                    req_id,
+                    {
+                        "status": "error",
+                        "reply": "Web Ultron bridge ready nahi hai. Show Mini Chat open karke refresh karo.",
+                        "hasGeminiKey": False,
+                    },
+                )
+                return
+            self._poll_timer.start()
+
+        self._page.runJavaScript(js, _after_submit)
+
+    def _poll_active_request(self) -> None:
+        req_id = self._active_req_id
+        if not req_id:
+            self._poll_timer.stop()
+            return
+
+        elapsed = time.monotonic() - self._active_req_started
+        if elapsed > BRIDGE_TIMEOUT_SEC:
+            logger.warning("Bridge request %s timed out after %.1fs.", req_id, elapsed)
+            self._finish_request(
+                req_id,
+                {
+                    "status": "error",
+                    "reply": "Response timeout ho gaya boss. Mini Chat open karke status check karo.",
+                    "hasGeminiKey": True,
+                },
+            )
+            return
+
+        # Still waiting for page load / React hydration
+        if self._pending_query and self._pending_query[0] == req_id:
+            if elapsed * 1000 > BRIDGE_READY_WAIT_MS:
+                self._pending_query = None
+                self._finish_request(
+                    req_id,
+                    {
+                        "status": "error",
+                        "reply": "Web Ultron abhi connect ho raha hai. Ek second baad dobara bolo.",
+                        "hasGeminiKey": False,
+                    },
+                )
+            return
+
+        js = f"window.__ultronBridge ? window.__ultronBridge.pollResult({json.dumps(req_id)}) : null"
+
+        def _on_poll(res) -> None:
+            if self._active_req_id != req_id:
+                return
+            if isinstance(res, dict) and res.get("status") in ("done", "error"):
+                self._finish_request(req_id, res)
+
+        self._page.runJavaScript(js, _on_poll)
+
+    def _finish_request(self, req_id: str, payload: dict) -> None:
+        self._poll_timer.stop()
+        if self._active_req_id == req_id:
+            self._active_req_id = None
+        self.bridge_completed.emit(req_id, payload)
+
+    def cancel_active_request(self) -> None:
+        self._poll_timer.stop()
+        self._pending_query = None
+        self._active_req_id = None
+        if self._bridge_ready:
+            self._page.runJavaScript(
+                "if (window.__ultronBridge) window.__ultronBridge.stop();"
+            )
+
+
+# ---------------------------------------------------------------------------
+# Background Voice Worker Controller (talks ONLY to the web Ultron bridge)
 # ---------------------------------------------------------------------------
 
 class VoiceController(QObject):
     state_changed = pyqtSignal(str)
-    subtitle_changed = pyqtSignal(str, str, int)  # (tag_or_user, reply_text, auto_hide_ms)
+    subtitle_changed = pyqtSignal(str, str, int)  # (header, body, auto_hide_ms)
     hide_subtitle = pyqtSignal()
+    bridge_submit_requested = pyqtSignal(str, str)  # (req_id, text)
+    bridge_cancel_requested = pyqtSignal()
 
     def __init__(self) -> None:
         super().__init__()
-        self._brain = UltronBrain(GEMINI_API_KEY)
         self._speaker = UltronSpeaker(ELEVENLABS_API_KEY, ELEVENLABS_VOICE_ID)
         self._quit_event = threading.Event()
         self._manual_trigger = threading.Event()
         self._cancel_event = threading.Event()
+        self._response_event = threading.Event()
+        self._response_lock = threading.Lock()
+        self._expected_req_id: Optional[str] = None
+        self._response_payload: Optional[dict] = None
         self._busy_lock = threading.Lock()
         self._current_state = STATE_IDLE
         self._thread = threading.Thread(target=self._run_loop, daemon=True)
@@ -505,26 +844,22 @@ class VoiceController(QObject):
     def shutdown(self) -> None:
         self._quit_event.set()
         self._cancel_event.set()
+        self._response_event.set()
         self._speaker.stop()
 
+    def on_bridge_completed(self, req_id: str, payload: dict) -> None:
+        with self._response_lock:
+            if req_id == self._expected_req_id:
+                self._response_payload = payload
+                self._response_event.set()
+
     def toggle_listen_or_interrupt(self) -> None:
-        """Click handler: start listening, cancel listening, or interrupt speaking."""
-        if self._current_state == STATE_SPEAKING:
+        """Click handler: start listening, cancel listening/thinking, or interrupt speaking."""
+        if self._current_state in (STATE_SPEAKING, STATE_THINKING, STATE_LISTENING):
             self._cancel_event.set()
+            self._response_event.set()
             self._speaker.stop()
-            self._set_state(STATE_IDLE)
-            self.hide_subtitle.emit()
-            return
-
-        if self._current_state == STATE_LISTENING:
-            self._cancel_event.set()
-            self._set_state(STATE_IDLE)
-            self.hide_subtitle.emit()
-            return
-
-        if self._current_state == STATE_THINKING:
-            self._cancel_event.set()
-            self._speaker.stop()
+            self.bridge_cancel_requested.emit()
             self._set_state(STATE_IDLE)
             self.hide_subtitle.emit()
             return
@@ -535,6 +870,29 @@ class VoiceController(QObject):
     def _set_state(self, state: str) -> None:
         self._current_state = state
         self.state_changed.emit(state)
+
+    def _ask_web_ultron(self, query: str) -> dict:
+        req_id = f"orb-{uuid.uuid4().hex[:10]}"
+        with self._response_lock:
+            self._expected_req_id = req_id
+            self._response_payload = None
+            self._response_event.clear()
+
+        self.bridge_submit_requested.emit(req_id, query)
+
+        finished = self._response_event.wait(timeout=BRIDGE_TIMEOUT_SEC + 2.0)
+        with self._response_lock:
+            payload = self._response_payload
+            self._expected_req_id = None
+            self._response_payload = None
+
+        if not finished or payload is None:
+            return {
+                "status": "error",
+                "reply": "Web Ultron se timely response nahi mila boss. Dobara try karo.",
+                "hasGeminiKey": True,
+            }
+        return payload
 
     def _handle_query(self, recognizer, pre_captured_query: str = "") -> None:
         if not self._busy_lock.acquire(blocking=False):
@@ -548,8 +906,8 @@ class VoiceController(QObject):
                 self.subtitle_changed.emit("LISTENING", "Speak now...", 0)
                 audio = capture_utterance(
                     recognizer,
-                    timeout=5.5,
-                    phrase_time_limit=9.0,
+                    timeout=5.0,
+                    phrase_time_limit=8.5,
                     stop_event=self._cancel_event,
                 )
                 if self._quit_event.is_set() or self._cancel_event.is_set():
@@ -568,22 +926,36 @@ class VoiceController(QObject):
 
             if STOP_PATTERN.match(query):
                 self._speaker.stop()
+                self.bridge_cancel_requested.emit()
                 self.hide_subtitle.emit()
                 return
 
             self._set_state(STATE_THINKING)
             self.subtitle_changed.emit(f"“{query}”", "Thinking...", 0)
 
-            reply = self._brain.ask(query)
+            res = self._ask_web_ultron(query)
             if self._quit_event.is_set() or self._cancel_event.is_set():
                 return
 
+            reply = (res.get("speechText") or res.get("reply") or "").strip()
+            if not reply:
+                self.subtitle_changed.emit(f"“{query}”", "Done.", 2400)
+                return
+
+            if res.get("status") == "error" and not res.get("hasGeminiKey", True):
+                hint = "Right-click orb → Show Mini Chat → Settings to add your Gemini key."
+                self.subtitle_changed.emit("SETUP NEEDED", hint, 6000)
+                self._set_state(STATE_SPEAKING)
+                self._speaker.speak("Settings mein Gemini API key add karo boss.")
+                return
+
             self._set_state(STATE_SPEAKING)
-            self.subtitle_changed.emit(f"“{query}”", reply, 0)
+            display_reply = (res.get("reply") or reply).strip()
+            self.subtitle_changed.emit(f"“{query}”", display_reply, 0)
             self._speaker.speak(reply)
 
             if not self._quit_event.is_set() and not self._cancel_event.is_set():
-                self.subtitle_changed.emit(f"“{query}”", reply, 3800)
+                self.subtitle_changed.emit(f"“{query}”", display_reply, 4000)
         except Exception as exc:
             logger.exception("Error handling voice query: %s", exc)
             self.subtitle_changed.emit("ERROR", str(exc)[:110], 4200)
@@ -597,16 +969,15 @@ class VoiceController(QObject):
         recognizer = sr.Recognizer()
         recognizer.energy_threshold = 320
         recognizer.dynamic_energy_threshold = True
-        recognizer.pause_threshold = 0.7
+        recognizer.pause_threshold = 0.65
 
         logger.info(
-            "ULTRON overlay voice worker started (wake words: %s, web: %s).",
+            "ULTRON overlay voice worker started (wake words: %s, bridge: %s).",
             WAKE_WORD_VARIANTS,
             ULTRON_WEB_URL,
         )
 
         while not self._quit_event.is_set():
-            # Manual orb click takes immediate priority
             if self._manual_trigger.is_set():
                 self._manual_trigger.clear()
                 self._handle_query(recognizer)
@@ -616,12 +987,11 @@ class VoiceController(QObject):
                 time.sleep(0.08)
                 continue
 
-            # Continuous lightweight wake-word check for "Jaago"
             try:
                 audio = capture_utterance(
                     recognizer,
                     timeout=1.4,
-                    phrase_time_limit=3.5,
+                    phrase_time_limit=3.4,
                     stop_event=self._manual_trigger,
                 )
                 if self._quit_event.is_set():
@@ -645,7 +1015,7 @@ class VoiceController(QObject):
                 continue
             except Exception as exc:
                 logger.warning("Wake loop recovered from error: %s", exc)
-                time.sleep(0.5)
+                time.sleep(0.4)
 
 
 # ---------------------------------------------------------------------------
@@ -704,7 +1074,7 @@ class SubtitlePill(QWidget):
         shadow.setColor(QColor(255, 20, 50, 95))
         self._container.setGraphicsEffect(shadow)
 
-        self.setMaximumWidth(310)
+        self.setMaximumWidth(320)
         self._hide_timer = QTimer(self)
         self._hide_timer.setSingleShot(True)
         self._hide_timer.timeout.connect(self.hide)
@@ -718,7 +1088,7 @@ class SubtitlePill(QWidget):
     def show_message(self, header: str, body: str, orb_widget: QWidget, auto_hide_ms: int = 0) -> None:
         self._hide_timer.stop()
         self._header.setText(header[:90])
-        self._body.setText(body[:220])
+        self._body.setText(body[:260])
         self._header.setVisible(bool(header.strip()))
         self._body.setVisible(bool(body.strip()))
         self.adjustSize()
@@ -736,7 +1106,6 @@ class SubtitlePill(QWidget):
         orb_geo = orb_widget.frameGeometry()
         x = orb_geo.center().x() - self.width() // 2
         y = orb_geo.top() - self.height() - 4
-        # Clamp safely within visible desktop area
         x = max(avail.left() + 8, min(x, avail.right() - self.width() - 8))
         y = max(avail.top() + 8, y)
         self.move(x, y)
@@ -749,7 +1118,7 @@ class SubtitlePill(QWidget):
 class UltronOrbOverlay(QWidget):
     ORB_SIZE = 92
 
-    def __init__(self, controller: VoiceController) -> None:
+    def __init__(self, controller: VoiceController, mini_chat: MiniChatWindow) -> None:
         super().__init__(
             None,
             Qt.WindowType.FramelessWindowHint
@@ -763,6 +1132,7 @@ class UltronOrbOverlay(QWidget):
         self.setToolTip("ULTRON — Click to talk · Say “Jaago” · Right-click for menu")
 
         self._controller = controller
+        self._mini_chat = mini_chat
         self._state = STATE_IDLE
         self._always_on_top = True
         self._phase = 0.0
@@ -773,9 +1143,13 @@ class UltronOrbOverlay(QWidget):
 
         self._pill = SubtitlePill()
 
+        # Wire voice controller <-> Qt UI & embedded web bridge (thread-safe via signals)
         self._controller.state_changed.connect(self._on_state_changed)
         self._controller.subtitle_changed.connect(self._on_subtitle_changed)
         self._controller.hide_subtitle.connect(self._pill.hide)
+        self._controller.bridge_submit_requested.connect(self._mini_chat.submit_query)
+        self._controller.bridge_cancel_requested.connect(self._mini_chat.cancel_active_request)
+        self._mini_chat.bridge_completed.connect(self._controller.on_bridge_completed)
 
         self._anim_timer = QTimer(self)
         self._anim_timer.timeout.connect(self._tick_animation)
@@ -788,9 +1162,7 @@ class UltronOrbOverlay(QWidget):
         if screen is None:
             return
         avail = screen.availableGeometry()
-        margin_x = 22
-        margin_y = 20
-        self.move(avail.right() - self.width() - margin_x, avail.bottom() - self.height() - margin_y)
+        self.move(avail.right() - self.width() - 22, avail.bottom() - self.height() - 20)
 
     def _tick_animation(self) -> None:
         if self._state == STATE_THINKING:
@@ -808,13 +1180,26 @@ class UltronOrbOverlay(QWidget):
         self.update()
 
     def _on_subtitle_changed(self, header: str, body: str, auto_hide_ms: int) -> None:
+        # Keep mini chat visible without stacking subtitle directly over it
+        if self._mini_chat.isVisible():
+            return
         self._pill.show_message(header, body, self, auto_hide_ms)
+
+    def _toggle_mini_chat(self) -> None:
+        if self._mini_chat.isVisible():
+            self._mini_chat.hide()
+        else:
+            self._pill.hide()
+            self._mini_chat.position_near_orb(self)
+            self._mini_chat.show()
+            self._mini_chat.raise_()
 
     def _toggle_always_on_top(self) -> None:
         self._always_on_top = not self._always_on_top
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, self._always_on_top)
         self.show()
         self._pill.set_always_on_top(self._always_on_top)
+        self._mini_chat.set_always_on_top(self._always_on_top)
 
     def _open_context_menu(self, global_pos: QPoint) -> None:
         menu = QMenu(self)
@@ -854,6 +1239,11 @@ class UltronOrbOverlay(QWidget):
         listen_action.triggered.connect(self._controller.toggle_listen_or_interrupt)
         menu.addAction(listen_action)
 
+        mini_chat_label = "Hide Mini Chat" if self._mini_chat.isVisible() else "Show Mini Chat"
+        mini_chat_action = QAction(mini_chat_label, menu)
+        mini_chat_action.triggered.connect(self._toggle_mini_chat)
+        menu.addAction(mini_chat_action)
+
         web_action = QAction("Open Full Web Ultron", menu)
         web_action.triggered.connect(lambda: webbrowser.open(ULTRON_WEB_URL))
         menu.addAction(web_action)
@@ -875,6 +1265,7 @@ class UltronOrbOverlay(QWidget):
     def _quit_app(self) -> None:
         self._controller.shutdown()
         self._pill.hide()
+        self._mini_chat.close()
         self.close()
         QApplication.quit()
 
@@ -919,7 +1310,6 @@ class UltronOrbOverlay(QWidget):
         center = QPointF(cx, cy)
         t = self._phase
 
-        # State-driven animation parameters
         if self._state == STATE_IDLE:
             pulse = 0.5 + 0.5 * math.sin(t)
             outer_r = 39.0 + pulse * 2.5
@@ -969,9 +1359,8 @@ class UltronOrbOverlay(QWidget):
         painter.setPen(QPen(QColor(255, 38, 66, ring_alpha), 1.8))
         painter.drawEllipse(center, chassis_r, chassis_r)
 
-        # 3. Energetic state-specific concentric rings / rotating arcs
+        # 3. State-specific rings / rotating arcs
         if self._state == STATE_THINKING:
-            # Dual counter-rotating arcs
             arc_rect = QRectF(cx - 32.5, cy - 32.5, 65.0, 65.0)
             arc_grad = QConicalGradient(center, -math.degrees(t * 1.8))
             arc_grad.setColorAt(0.0, QColor(255, 92, 110, 245))
@@ -986,9 +1375,10 @@ class UltronOrbOverlay(QWidget):
             painter.drawArc(arc_rect, int((-math.degrees(t * 1.8) + 180) * 16), 95 * 16)
 
             inner_arc = QRectF(cx - 19.0, cy - 19.0, 38.0, 38.0)
-            painter.setPen(QPen(QColor(255, 130, 145, 190), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.setPen(
+                QPen(QColor(255, 130, 145, 190), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+            )
             painter.drawArc(inner_arc, int(math.degrees(t * 2.6) * 16), 110 * 16)
-
         elif self._state == STATE_LISTENING:
             ripple = (t * 0.65) % 1.0
             ripple_r = 26.0 + ripple * 16.0
@@ -996,7 +1386,6 @@ class UltronOrbOverlay(QWidget):
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QPen(QColor(255, 58, 82, ripple_a), 2.0))
             painter.drawEllipse(center, ripple_r, ripple_r)
-
         elif self._state == STATE_SPEAKING:
             wave1 = 29.5 + 3.2 * math.sin(t * 2.8)
             wave2 = 34.0 + 3.8 * math.cos(t * 3.4)
@@ -1006,7 +1395,7 @@ class UltronOrbOverlay(QWidget):
             painter.setPen(QPen(QColor(255, 28, 56, 125), 1.5))
             painter.drawEllipse(center, wave2, wave2)
 
-        # 4. Glowing crimson inner iris / core
+        # 4. Glowing crimson inner core
         core_draw_r = min(core_r * 0.66, 20.5)
         core_grad = QRadialGradient(center, core_draw_r)
         if self._state in (STATE_LISTENING, STATE_SPEAKING):
@@ -1032,11 +1421,13 @@ class UltronOrbOverlay(QWidget):
         painter.setPen(QPen(QColor(255, 165, 175, 140), 1.0))
         painter.drawEllipse(center, 11.5, 11.5)
 
-        # 6. Crisp glossy top highlight arc
+        # 6. Glossy top highlight arc
         path = QPainterPath()
         path.arcMoveTo(QRectF(cx - 24, cy - 24, 48, 48), 52)
         path.arcTo(QRectF(cx - 24, cy - 24, 48, 48), 52, 76)
-        painter.setPen(QPen(QColor(255, 215, 220, 68), 1.3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.setPen(
+            QPen(QColor(255, 215, 220, 68), 1.3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        )
         painter.drawPath(path)
 
         painter.end()
@@ -1046,8 +1437,9 @@ def main() -> int:
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
 
+    mini_chat = MiniChatWindow(ULTRON_WEB_URL, app)
     controller = VoiceController()
-    orb = UltronOrbOverlay(controller)
+    orb = UltronOrbOverlay(controller, mini_chat)
     orb.show()
     controller.start()
 

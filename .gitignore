@@ -30,5 +30,6 @@ voice-lock/owner.npy
 voice-lock/*.tmp.npy
 voice-lock/.env
 voice-lock/overlay.log
+voice-lock/.orb-web-profile/
 voice-lock/__pycache__/
 *.py[cod]

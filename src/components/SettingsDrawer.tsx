@@ -65,9 +65,11 @@ interface SettingsDrawerProps {
   onResetVoice: () => void
   onConnectGoogle: () => void
   onDisconnectGoogle: () => void
+  activeTab?: SettingsTabId
+  onTabChange?: (tab: SettingsTabId) => void
 }
 
-type SettingsTabId =
+export type SettingsTabId =
   | 'api-keys'
   | 'voice-speech'
   | 'google-workspace'
@@ -213,8 +215,15 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   onResetVoice,
   onConnectGoogle,
   onDisconnectGoogle,
+  activeTab: controlledTab,
+  onTabChange,
 }) => {
-  const [activeTab, setActiveTab] = useState<SettingsTabId>('api-keys')
+  const [internalTab, setInternalTab] = useState<SettingsTabId>('api-keys')
+  const activeTab = controlledTab ?? internalTab
+  const setActiveTab = (tab: SettingsTabId) => {
+    setInternalTab(tab)
+    onTabChange?.(tab)
+  }
   const [showGeminiKey, setShowGeminiKey] = useState(false)
   const [showElevenKey, setShowElevenKey] = useState(false)
   const [showGroqKey, setShowGroqKey] = useState(false)

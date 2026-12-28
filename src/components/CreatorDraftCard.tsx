@@ -12,6 +12,7 @@ import {
   Image as ImageIcon,
   Loader2,
   RefreshCw,
+  Scissors,
   Sparkles,
   Table2,
 } from 'lucide-react'
@@ -28,6 +29,7 @@ interface CreatorDraftCardProps {
   draft: CreatorDraft
   isSavedToNotes: boolean
   onSaveToNotes: (draft: CreatorDraft) => void
+  onOpenFfmpegEditor?: (draft: CreatorDraft) => void
   onCopyText: (text: string, key: string) => void
   copiedKey: string | null
 }
@@ -66,6 +68,7 @@ export const CreatorDraftCard: React.FC<CreatorDraftCardProps> = ({
   draft,
   isSavedToNotes,
   onSaveToNotes,
+  onOpenFfmpegEditor,
   onCopyText,
   copiedKey,
 }) => {
@@ -147,7 +150,19 @@ export const CreatorDraftCard: React.FC<CreatorDraftCardProps> = ({
           </span>
         </button>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {onOpenFfmpegEditor && (
+            <button
+              type="button"
+              onClick={() => onOpenFfmpegEditor(draft)}
+              title="Inspect, trim, and burn storyboard captions via Local FFmpeg Bridge"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-amber-400/35 bg-amber-500/14 px-2 py-0.5 font-mono text-[9px] font-medium text-amber-100 transition-colors hover:border-amber-300/70 hover:bg-amber-500/25 hover:text-white"
+            >
+              <Scissors className="h-2.5 w-2.5" />
+              <span>Send to Local FFmpeg</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => onSaveToNotes(draft)}

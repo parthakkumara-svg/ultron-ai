@@ -1,20 +1,24 @@
 import { useCallback, useState } from 'react'
+import { LocalFfmpegModal } from './components/LocalFfmpegModal'
 import { MemoryDrawer, type SideDrawerTab } from './components/MemoryDrawer'
 import { MicControls } from './components/MicControls'
 import { PerspectiveGrid } from './components/PerspectiveGrid'
 import { QuickShortcuts } from './components/QuickShortcuts'
-import { SettingsDrawer } from './components/SettingsDrawer'
+import { SettingsDrawer, type SettingsTabId } from './components/SettingsDrawer'
 import { TimerWidget } from './components/TimerWidget'
 import { ToastContainer } from './components/ToastContainer'
 import { TopBar } from './components/TopBar'
 import { UltronOrb } from './components/UltronOrb'
 import { useGlobalShortcuts } from './hooks/useGlobalShortcuts'
 import { useUltronEngine } from './hooks/useUltronEngine'
+import type { CreatorDraft } from './types/ultron'
 
 export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsTab, setSettingsTab] = useState<SettingsTabId>('api-keys')
   const [memoryOpen, setMemoryOpen] = useState(false)
   const [drawerTab, setDrawerTab] = useState<SideDrawerTab>('memory')
+  const [ffmpegDraft, setFfmpegDraft] = useState<CreatorDraft | null>(null)
 
   const engine = useUltronEngine()
   const pendingNotesCount = engine.notes.filter((n) => !n.completed).length
@@ -27,6 +31,13 @@ export function App() {
       void engine.refreshVoiceLockStatus()
     }
   }, [engine, settingsOpen])
+
+  const handleOpenLocalBridgeSettings = useCallback(() => {
+    setFfmpegDraft(null)
+    setMemoryOpen(false)
+    setSettingsTab('local-bridge')
+    setSettingsOpen(true)
+  }, [])
 
   const handleToggleMemory = useCallback(() => {
     setSettingsOpen(false)
@@ -54,6 +65,10 @@ export function App() {
       engine.stopAll()
       return
     }
+    if (ffmpegDraft) {
+      setFfmpegDraft(null)
+      return
+    }
     if (settingsOpen || memoryOpen) {
       setSettingsOpen(false)
       setMemoryOpen(false)
@@ -62,7 +77,7 @@ export function App() {
     if (engine.assistantState !== 'IDLE') {
       engine.stopAll()
     }
-  }, [settingsOpen, memoryOpen, engine])
+  }, [ffmpegDraft, settingsOpen, memoryOpen, engine])
 
   useGlobalShortcuts({
     onToggleMic: engine.toggleListening,
@@ -145,6 +160,7 @@ export function App() {
         onSaveDraftToNotes={engine.saveCreatorDraftNote}
         onSavePlanToNotes={engine.saveArchitectPlanNote}
         onSaveBriefToNotes={engine.saveTraderBriefNote}
+        onOpenFfmpegEditor={(draft) => setFfmpegDraft(draft)}
         onToggleNote={engine.toggleNote}
         onDeleteNote={engine.deleteNote}
         onClearNotes={engine.clearNotes}
@@ -165,6 +181,8 @@ export function App() {
         googleSession={engine.googleSession}
         googleAuthLoading={engine.googleAuthLoading}
         googleAuthError={engine.googleAuthError}
+        activeTab={settingsTab}
+        onTabChange={setSettingsTab}
         onClose={() => setSettingsOpen(false)}
         onUpdate={engine.updateSettings}
         onResetPrompt={engine.resetSystemPrompt}
@@ -175,6 +193,14 @@ export function App() {
         onResetVoice={() => void engine.resetVoiceprint()}
         onConnectGoogle={engine.connectGoogle}
         onDisconnectGoogle={engine.disconnectGoogle}
+      />
+
+      {/* Local FFmpeg Editor modal opened from 05 CREATOR cards */}
+      <LocalFfmpegModal
+        draft={ffmpegDraft}
+        bridgeUrl={engine.settings.localBridgeUrl}
+        onClose={() => setFfmpegDraft(null)}
+        onOpenBridgeSettings={handleOpenLocalBridgeSettings}
       />
 
       {/* Non-intrusive toasts & popup-blocker clickable fallback links */}

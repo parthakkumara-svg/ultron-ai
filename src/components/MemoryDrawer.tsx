@@ -82,6 +82,7 @@ interface MemoryDrawerProps {
   onSaveDraftToNotes: (draft: CreatorDraft) => void
   onSavePlanToNotes: (plan: ArchitectPlan) => void
   onSaveBriefToNotes: (brief: TraderBrief) => void
+  onOpenFfmpegEditor?: (draft: CreatorDraft) => void
   onToggleNote: (id: string) => void
   onDeleteNote: (id: string) => void
   onClearNotes: (filter: 'all' | 'completed') => void
@@ -116,6 +117,7 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
   onSaveDraftToNotes,
   onSavePlanToNotes,
   onSaveBriefToNotes,
+  onOpenFfmpegEditor,
   onToggleNote,
   onDeleteNote,
   onClearNotes,
@@ -404,6 +406,7 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
                             draft={creatorDraft}
                             isSavedToNotes={isDraftSaved}
                             onSaveToNotes={onSaveDraftToNotes}
+                            onOpenFfmpegEditor={onOpenFfmpegEditor}
                             copiedKey={scopedCopiedKey}
                             onCopyText={(value, key) => void handleCopy(`${msg.id}:${key}`, value)}
                           />

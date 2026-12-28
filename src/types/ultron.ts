@@ -37,6 +37,15 @@ export interface AgentBrainAssignment {
   model?: string
 }
 
+export interface AgentSkill {
+  id: string
+  name: string
+  description: string
+  content: string
+  assignedAgents: AgentRole[]
+  enabled: boolean
+}
+
 export type LanguageMode = 'hinglish' | 'english' | 'hindi'
 
 export type TonePreset = 'casual' | 'formal'
@@ -55,6 +64,7 @@ export interface UltronSettings {
   soundEffectsEnabled: boolean
   apiKeyVault: ApiKeyVaultEntry[]
   agentBrains: Partial<Record<AgentRole, AgentBrainAssignment>>
+  agentSkills: AgentSkill[]
 }
 
 export interface UltronNote {

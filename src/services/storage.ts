@@ -1,8 +1,10 @@
 import { VALID_AGENT_ROLE_SET } from '../constants/agents'
+import { cloneDefaultAgentSkills } from '../constants/defaultSkills'
 import { DEFAULT_SETTINGS, MAX_STORED_MESSAGES, STORAGE_KEYS } from '../constants/defaults'
 import type {
   AgentBrainAssignment,
   AgentRole,
+  AgentSkill,
   ApiKeyVaultEntry,
   ChatMessage,
   GoogleAuthSession,
@@ -72,6 +74,49 @@ function sanitizeAgentBrains(raw: unknown): Partial<Record<AgentRole, AgentBrain
   return output
 }
 
+function sanitizeAgentSkills(raw: unknown): AgentSkill[] {
+  // Seed defaults for brand-new or pre-skills localStorage records
+  if (raw === undefined) return cloneDefaultAgentSkills()
+  if (!Array.isArray(raw)) return cloneDefaultAgentSkills()
+  const output: AgentSkill[] = []
+  const seenIds = new Set<string>()
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const rec = item as Partial<AgentSkill>
+    if (
+      typeof rec.id !== 'string' ||
+      !rec.id.trim() ||
+      typeof rec.name !== 'string' ||
+      !rec.name.trim() ||
+      typeof rec.content !== 'string'
+    ) {
+      continue
+    }
+    const id = rec.id.trim().slice(0, 80)
+    if (seenIds.has(id)) continue
+    seenIds.add(id)
+    const assignedAgents = Array.isArray(rec.assignedAgents)
+      ? Array.from(
+          new Set(
+            rec.assignedAgents.filter(
+              (r): r is AgentRole => typeof r === 'string' && VALID_AGENT_ROLE_SET.has(r as AgentRole),
+            ),
+          ),
+        )
+      : []
+    output.push({
+      id,
+      name: rec.name.trim().slice(0, 64),
+      description: typeof rec.description === 'string' ? rec.description.trim().slice(0, 220) : '',
+      content: rec.content.slice(0, 8000),
+      assignedAgents,
+      enabled: typeof rec.enabled === 'boolean' ? rec.enabled : true,
+    })
+    if (output.length >= 40) break
+  }
+  return output
+}
+
 function isValidLanguageMode(value: unknown): value is UltronSettings['languageMode'] {
   return value === 'hinglish' || value === 'english' || value === 'hindi'
 }
@@ -83,7 +128,7 @@ function isValidTonePreset(value: unknown): value is UltronSettings['tonePreset'
 export function loadSettings(): UltronSettings {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEYS.settings)
-    if (!raw) return { ...DEFAULT_SETTINGS }
+    if (!raw) return { ...DEFAULT_SETTINGS, agentSkills: cloneDefaultAgentSkills() }
 
     const parsed = JSON.parse(raw) as Partial<UltronSettings>
     return {
@@ -116,9 +161,10 @@ export function loadSettings(): UltronSettings {
           : DEFAULT_SETTINGS.soundEffectsEnabled,
       apiKeyVault: sanitizeVaultEntries(parsed.apiKeyVault),
       agentBrains: sanitizeAgentBrains(parsed.agentBrains),
+      agentSkills: sanitizeAgentSkills(parsed.agentSkills),
     }
   } catch {
-    return { ...DEFAULT_SETTINGS }
+    return { ...DEFAULT_SETTINGS, agentSkills: cloneDefaultAgentSkills() }
   }
 }
 

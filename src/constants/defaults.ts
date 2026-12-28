@@ -1,3 +1,4 @@
+import { cloneDefaultAgentSkills } from './defaultSkills'
 import type { LanguageMode, TonePreset, UltronSettings } from '../types/ultron'
 
 export const STORAGE_KEYS = {
@@ -104,6 +105,7 @@ export const DEFAULT_SETTINGS: UltronSettings = {
   soundEffectsEnabled: true,
   apiKeyVault: [],
   agentBrains: {},
+  agentSkills: cloneDefaultAgentSkills(),
 }
 
 export const LANGUAGE_LABELS: Record<LanguageMode, { title: string; subtitle: string; speechLang: string }> = {

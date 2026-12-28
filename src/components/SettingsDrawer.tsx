@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
 import {
+  BookOpen,
   Calendar,
   Cpu,
   Database,
@@ -23,6 +24,7 @@ import {
   X,
 } from 'lucide-react'
 import { AgentBrainsSettings } from './AgentBrainsSettings'
+import { AgentSkillsPanel } from './AgentSkillsPanel'
 import { LANGUAGE_LABELS } from '../constants/defaults'
 import type { WakeStatus } from '../hooks/useUltronEngine'
 import type { VoiceLockLastMatch, VoiceLockStatus } from '../services/voiceLock'
@@ -69,6 +71,7 @@ type SettingsTabId =
   | 'google-workspace'
   | 'voiceprint-lock'
   | 'agent-brains'
+  | 'agent-skills'
   | 'system-prompt'
   | 'memory'
 
@@ -141,6 +144,14 @@ const NAV_GROUPS: Array<{ label: string; items: NavItem[] }> = [
         icon: Cpu,
       },
       {
+        id: 'agent-skills',
+        label: 'Agent Skills',
+        category: 'INTELLIGENCE',
+        title: 'Agent Skills Library',
+        description: 'Toggleable markdown instruction packs injected strictly into their assigned agents.',
+        icon: BookOpen,
+      },
+      {
         id: 'system-prompt',
         label: 'System Prompt',
         category: 'INTELLIGENCE',
@@ -203,6 +214,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   const hasElevenKey = settings.elevenLabsApiKey.trim().length > 0
   const hasGroqKey = settings.groqApiKey.trim().length > 0
   const vaultCount = settings.apiKeyVault?.length ?? 0
+  const activeSkillsCount = (settings.agentSkills ?? []).filter((s) => s.enabled).length
 
   const handleClearClick = () => {
     if (!confirmClear) {
@@ -245,6 +257,13 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
       return (
         <span className="ml-auto rounded-full border border-white/10 bg-white/[0.06] px-1.5 py-0.5 font-mono text-[9px] text-white/60">
           {vaultCount}
+        </span>
+      )
+    }
+    if (tabId === 'agent-skills') {
+      return (
+        <span className="ml-auto rounded-full border border-emerald-400/25 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[9px] text-emerald-200/85">
+          {activeSkillsCount}
         </span>
       )
     }
@@ -1049,6 +1068,11 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
               {/* INTELLIGENCE → Agent Brains (BYOK Vault & 12-Agent Router) */}
               {activeTab === 'agent-brains' && (
                 <AgentBrainsSettings settings={settings} onUpdate={onUpdate} />
+              )}
+
+              {/* INTELLIGENCE → Agent Skills Library */}
+              {activeTab === 'agent-skills' && (
+                <AgentSkillsPanel settings={settings} onUpdate={onUpdate} />
               )}
 
               {/* INTELLIGENCE → System Prompt */}

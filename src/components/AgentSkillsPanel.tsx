@@ -32,6 +32,7 @@ export const AgentSkillsPanel: React.FC<AgentSkillsPanelProps> = ({ settings, on
   const [description, setDescription] = useState('')
   const [content, setContent] = useState('')
   const [assignedAgents, setAssignedAgents] = useState<AgentRole[]>([])
+  const [intentKeywordsInput, setIntentKeywordsInput] = useState('')
   const [enabled, setEnabled] = useState(true)
   const [formError, setFormError] = useState<string | null>(null)
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set())
@@ -49,6 +50,7 @@ export const AgentSkillsPanel: React.FC<AgentSkillsPanelProps> = ({ settings, on
     setDescription('')
     setContent('')
     setAssignedAgents([])
+    setIntentKeywordsInput('')
     setEnabled(true)
     setFormError(null)
   }
@@ -64,6 +66,7 @@ export const AgentSkillsPanel: React.FC<AgentSkillsPanelProps> = ({ settings, on
     setDescription(skill.description)
     setContent(skill.content)
     setAssignedAgents([...skill.assignedAgents])
+    setIntentKeywordsInput((skill.intentKeywords ?? []).join(', '))
     setEnabled(skill.enabled)
     setFormError(null)
     setFormOpen(true)
@@ -80,6 +83,14 @@ export const AgentSkillsPanel: React.FC<AgentSkillsPanelProps> = ({ settings, on
     const cleanName = name.trim()
     const cleanDesc = description.trim()
     const cleanContent = content.trim()
+    const parsedKeywords = Array.from(
+      new Set(
+        intentKeywordsInput
+          .split(',')
+          .map((k) => k.trim().toLowerCase().slice(0, 48))
+          .filter(Boolean),
+      ),
+    ).slice(0, 40)
 
     if (!cleanName) {
       setFormError('Enter a skill name (e.g., "api-designer").')
@@ -101,6 +112,7 @@ export const AgentSkillsPanel: React.FC<AgentSkillsPanelProps> = ({ settings, on
       content: cleanContent.slice(0, 8000),
       assignedAgents: [...assignedAgents],
       enabled,
+      ...(parsedKeywords.length > 0 ? { intentKeywords: parsedKeywords } : {}),
     }
 
     const nextSkills = editingId
@@ -314,6 +326,23 @@ export const AgentSkillsPanel: React.FC<AgentSkillsPanelProps> = ({ settings, on
           </div>
 
           <div>
+            <label
+              htmlFor="skill-intent-input"
+              className="mb-1 block font-mono text-[9.5px] tracking-[0.12em] text-white/55 uppercase"
+            >
+              Intent Keywords (Optional, comma-separated)
+            </label>
+            <input
+              id="skill-intent-input"
+              type="text"
+              value={intentKeywordsInput}
+              onChange={(e) => setIntentKeywordsInput(e.target.value)}
+              placeholder="Leave blank to always inject for assigned agents (e.g. playwright, e2e, ui test)"
+              className="w-full rounded-lg border border-white/12 bg-black/55 px-3 py-2 font-mono text-[11px] text-white placeholder-white/28 outline-none transition-colors focus:border-crimson/65"
+            />
+          </div>
+
+          <div>
             <div className="mb-1 flex items-center justify-between gap-2">
               <label
                 htmlFor="skill-content-textarea"
@@ -369,7 +398,7 @@ export const AgentSkillsPanel: React.FC<AgentSkillsPanelProps> = ({ settings, on
           <BookOpen className="mx-auto mb-2 h-6 w-6 text-white/25" />
           <p className="text-xs font-medium text-white/70">No agent skills configured</p>
           <p className="mt-1 text-[11px] text-white/40">
-            Add a custom skill or click Reset Defaults to restore the 5 built-in skills.
+            Add a custom skill or click Reset Defaults to restore the 11 built-in skills.
           </p>
         </div>
       ) : (
@@ -395,6 +424,14 @@ export const AgentSkillsPanel: React.FC<AgentSkillsPanelProps> = ({ settings, on
                       <span className="rounded border border-white/10 bg-white/[0.04] px-1.5 py-0.5 font-mono text-[8.5px] text-white/45">
                         ~{tokenEst} tok
                       </span>
+                      {skill.intentKeywords && skill.intentKeywords.length > 0 && (
+                        <span
+                          title={`Injects when prompt matches: ${skill.intentKeywords.join(', ')}`}
+                          className="rounded border border-amber-400/25 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[8.5px] text-amber-200/85"
+                        >
+                          intent-gated
+                        </span>
+                      )}
                       {!skill.enabled && (
                         <span className="rounded border border-white/10 bg-white/[0.04] px-1.5 py-0.5 font-mono text-[8.5px] text-white/40 uppercase">
                           Disabled

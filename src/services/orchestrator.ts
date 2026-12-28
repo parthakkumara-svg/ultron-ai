@@ -277,9 +277,10 @@ export function buildCombinedSystemPrompt(
   settings: UltronSettings,
   role: AgentRole,
   extraContext?: string,
+  userPrompt?: string,
 ): string {
   const meta = AGENT_REGISTRY[role] ?? AGENT_REGISTRY.GENERAL
-  const skillsContext = buildActiveSkillsContext(settings.agentSkills, role)
+  const skillsContext = buildActiveSkillsContext(settings.agentSkills, role, userPrompt)
   const sections = [
     settings.systemPrompt.trim(),
     LANGUAGE_DIRECTIVES[settings.languageMode],
@@ -315,8 +316,8 @@ export async function generateOrchestratedReply(
   const groqKey = resolveGroqApiKey(settings)
   const hasGeminiKey = settings.geminiApiKey.trim().length > 0
   const meta = AGENT_REGISTRY[role] ?? AGENT_REGISTRY.GENERAL
-  const activeSkills = getActiveSkillsForAgent(settings.agentSkills, role)
-  const skillsContext = buildActiveSkillsContext(settings.agentSkills, role)
+  const activeSkills = getActiveSkillsForAgent(settings.agentSkills, role, userPrompt)
+  const skillsContext = buildActiveSkillsContext(settings.agentSkills, role, userPrompt)
   if (activeSkills.length > 0) {
     console.info(
       `[ULTRON Skills] [${meta.label}] Injected ${activeSkills.length} skill(s): ${activeSkills.map((s) => s.name).join(', ')}`,
@@ -324,7 +325,7 @@ export async function generateOrchestratedReply(
   }
   const mergedExtra = [skillsContext, extraContext?.trim()].filter(Boolean).join('\n\n')
   const roleDirective = mergedExtra ? `${meta.directive}\n\n${mergedExtra}` : meta.directive
-  const fullSystemForProvider = buildCombinedSystemPrompt(settings, role, extraContext)
+  const fullSystemForProvider = buildCombinedSystemPrompt(settings, role, extraContext, userPrompt)
 
   let fallbackFromVault = false
   let vaultFallbackReason: string | undefined

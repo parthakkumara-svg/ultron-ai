@@ -44,6 +44,7 @@ export interface AgentSkill {
   content: string
   assignedAgents: AgentRole[]
   enabled: boolean
+  intentKeywords?: string[]
 }
 
 export type LanguageMode = 'hinglish' | 'english' | 'hindi'

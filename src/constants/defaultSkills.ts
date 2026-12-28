@@ -129,11 +129,241 @@ Classify findings clearly using this scale:
 ## Honesty Rule
 - **Never say "secure" blindly.** State exactly what was checked, what risks remain out of scope (runtime config, infra, auth providers), and what must be verified next.`,
   },
+  {
+    id: 'skill-audio-silence-captions',
+    name: 'audio-silence-captions',
+    description:
+      'Cut dead air/pauses using FFmpeg silencedetect + select/aselect and generate Whisper SRT captions cleanly.',
+    assignedAgents: ['CREATOR'],
+    enabled: true,
+    intentKeywords: [
+      'silence',
+      'pause',
+      'pauses',
+      'dead air',
+      'remove silence',
+      'cut pause',
+      'trim',
+      'subtitle',
+      'subtitles',
+      'caption',
+      'captions',
+      'srt',
+      'whisper',
+      'transcribe',
+      'ffmpeg',
+      'talking head',
+      'talking video',
+      'audio',
+      'chup',
+      'khamoshi',
+    ],
+    content: `# Audio Silence Removal & Whisper Captions Skill
+
+## Safety First
+- **Never overwrite the original video.** Always write processed clips and \`.srt\` files to new outputs (e.g., \`local_backend/workspace/outputs/\`).
+- Inspect duration, fps, resolution, and audio stream presence via \`ffprobe\` before building filtergraphs.
+
+## Silence Removal Pipeline (Local Backend)
+- Endpoint: \`POST /tools/ffmpeg/remove-silence\`
+- Recommended defaults:
+  - \`noise\`: \`-35dB\` (lower to \`-40dB\` for quiet mics, raise to \`-30dB\` for noisy rooms)
+  - \`min_silence\`: \`0.5\` seconds (use \`0.35s\` for punchy Shorts/Reels)
+  - \`pad\`: \`0.1\` seconds around speech boundaries so words never clip
+- Pipeline:
+  1. Detect silences: \`ffmpeg -hide_banner -i input.mp4 -af silencedetect=noise=-35dB:d=0.5 -f null -\`
+  2. Invert silence intervals into keep ranges with \`pad\` applied and clamped to \`[0, duration]\`.
+  3. Trim and concatenate smoothly via \`select='between(t,s,e)+...',setpts=N/FRAME_RATE/TB\` and \`aselect='between(t,s,e)+...',asetpts=N/SR/TB\`.
+  4. Encode clean H.264/AAC (\`-c:v libx264 -preset veryfast -crf 22 -c:a aac -movflags +faststart\`).
+
+## Whisper SRT Captions (Local Backend)
+- Endpoint: \`POST /tools/whisper/captions\`
+- Uses \`faster_whisper\` (\`WhisperModel("small", compute_type="int8")\`) with \`vad_filter=True\`.
+- Generate subtitles **after** silence removal so timestamps match the tightened edit.
+- Keep spoken replies concise — never read out raw \`.srt\` timestamps or FFmpeg filter strings.`,
+  },
+  {
+    id: 'skill-hyperframes-render',
+    name: 'hyperframes-render',
+    description:
+      'Build and export crisp HTML/CSS motion graphics, kinetic captions, Reels, and Shorts using HyperFrames.',
+    assignedAgents: ['CREATOR'],
+    enabled: true,
+    intentKeywords: [
+      'hyperframes',
+      'hyperframe',
+      'render',
+      'export',
+      'motion graphic',
+      'motion graphics',
+      'html',
+      'css animation',
+      'remotion',
+      'reel render',
+      'short render',
+      'video export',
+      'kinetic',
+      'overlay',
+      'template',
+    ],
+    content: `# HyperFrames Render Skill (HTML/CSS Motion Graphics)
+
+## Composition Rules
+- **Vertical-First Canvas:** Target \`1080×1920\` (\`9:16\`) at \`30fps\` for Reels/Shorts, or \`1920×1080\` (\`16:9\`) for standard YouTube.
+- **Safe Margins:** Keep captions, headlines, and CTAs inside safe zones (top \`180px\`, bottom \`320px\`, sides \`80px\` clear on \`9:16\`).
+- **Deterministic Animations:** Drive transforms, opacity, and clip-paths from explicit frame/time progress (no random runtime jitter, no unseeded timers).
+
+## Visual Polish & Pacing
+- Match typography hierarchy strictly: 1 punchy display line + short \`2–5\` word kinetic captions synced to voiceover beats.
+- Change motion or visual state every \`2–4\` seconds; avoid cluttering a single frame with competing elements.
+- Preload local fonts/assets before capture and prefer GPU-friendly \`transform\` / \`opacity\` properties.
+
+## Render & QA Checklist
+1. Verify frame 0 (hook thumbnail readability) and final frame (clean CTA/loop).
+2. Confirm no overflow, clipped descenders, or unreadable contrast (\`4.5:1\` min for text).
+3. Export H.264 (\`yuv420p\`) MP4 with AAC audio and \`+faststart\` for instant mobile playback.`,
+  },
+  {
+    id: 'skill-python-debugger',
+    name: 'python-debugger',
+    description:
+      'Structured root-cause triage for Python tracebacks, FastAPI 422/500 errors, Pydantic validation, and FFmpeg failures.',
+    assignedAgents: ['BUILDER'],
+    enabled: true,
+    intentKeywords: [
+      'python',
+      'fastapi',
+      'uvicorn',
+      'pydantic',
+      'ffmpeg',
+      'ffprobe',
+      'traceback',
+      '422',
+      '500',
+      'exception',
+      'pip',
+      'venv',
+      'pytest',
+      'stderr',
+      'returncode',
+      'whisper',
+      'faster-whisper',
+      'faster_whisper',
+      'pyaudio',
+      'pyqt',
+      'subtitles',
+    ],
+    content: `# Python, FastAPI & FFmpeg Debugger Skill
+
+## Triage Order (Never Guess)
+1. **Read the Bottom Line First:** Capture exact exception class, HTTP status (\`422\` vs \`500\`), or FFmpeg \`stderr\` tail.
+2. **FastAPI \`422 Unprocessable Entity\`:**
+   - Check \`Form(...)\` vs JSON body mismatch, missing \`python-multipart\`, wrong field names, or invalid type coercions (empty string passed for \`float\`).
+   - Verify optional fields use \`Optional[...] = Form(default=None)\` / \`File(default=None)\`.
+3. **FastAPI \`500 Internal Server Error\`:**
+   - Isolate unhandled exceptions inside async routes, file-handle/temp-path assumptions, or missing \`.venv\` packages.
+   - Check Windows path handling (\`Path.resolve()\`, UTF-8 encoding, backslash escaping).
+4. **FFmpeg Non-Zero Exit:**
+   - Confirm binary on \`PATH\` (\`shutil.which("ffmpeg")\`).
+   - Check missing audio stream before \`aselect\`/\`-af\`, filter-path colon escaping on Windows (\`C\\:/...\`), and command-line length (prefer \`-filter_complex_script\`).
+   - Never silently swallow \`stderr\`; surface the last concise lines.
+
+## Output Discipline
+- State: **Root Cause → Minimal Fix → Exact Verify Command** (\`py_compile\`, \`pytest\`, or reproducible \`curl\`).
+- Avoid speculative broad refactors when a 3-line fix resolves the error.`,
+  },
+  {
+    id: 'skill-sales-closer',
+    name: 'sales-closer',
+    description:
+      'High-conversion cold DMs/emails, value-add follow-ups, objection handling, and low-friction proposals.',
+    assignedAgents: ['SALES'],
+    enabled: true,
+    content: `# Sales Closer Skill (Outreach, Objections & Proposals)
+
+## Outreach Structure
+- **Open with Relevance:** Lead with 1 specific observation about the prospect — never generic "I hope this finds you well."
+- **Problem → Mechanism → Proof:** Connect a concrete pain to a crisp solution. Mark any unverified metric as \`[NEED PROOF]\` (never invent fake ROI stats or client logos).
+- **Low-Friction CTA:** Ask for a tiny next step (e.g., "Open to a 60-second Loom?" or "Worth a quick chat Thursday?"), never a 45-minute calendar dump on touch 1.
+- **Length:** Keep cold emails under \`100\` words and cold DMs under \`45\` words.
+
+## Follow-Up & Objection Handling
+- **Follow-Ups:** Add a fresh angle, mini-audit, or micro-proof on every bump (never "just checking in").
+- **Objections (\`Acknowledge → Reframe → Next Step\`):**
+  - *"Too busy"* → offer async 60s demo / 3-bullet summary.
+  - *"Too expensive"* → anchor to cost of inaction or propose a smaller pilot scope.
+  - *"Send info"* → send 3 crisp bullets + 1 qualifying question.
+
+## Proposals
+- Include **Scope, Timeline, Deliverables, Investment, and Risk-Reversal/Next Step** cleanly with zero fluff.`,
+  },
+  {
+    id: 'skill-trader-analyst',
+    name: 'trader-analyst',
+    description:
+      'Disciplined chart structure, risk/reward planning, and position sizing — zero blind buy/sell calls.',
+    assignedAgents: ['TRADER'],
+    enabled: true,
+    content: `# Trader Analyst Skill (Structure & Risk Discipline)
+
+## Non-Advisory Rule (STRICT)
+- **Never give blind "buy now" / "sell now" / guaranteed-return calls.**
+- Frame setups conditionally using scenarios: *Bullish invalidation/confirmation*, *Bearish invalidation/confirmation*, and *Neutral/No-trade zone*.
+
+## Required Analysis Framework
+1. **Market Structure / Bias:** Higher-timeframe trend (\`BULLISH\`, \`BEARISH\`, or \`NEUTRAL\`) + momentum/volume context.
+2. **Key Levels:** Clearly defined Support, Resistance, Liquidity/Breakout trigger, and **Invalidation** level.
+3. **Risk/Reward & Position Sizing:**
+   - Risk per trade capped conservatively (commonly \`0.5%–2%\` of capital; state formula explicitly: \`Units = Max Risk / |Entry - Stop|\`).
+   - Require favorable R:R (\`>= 1:2\` typical reference) and flag event/earnings/macro volatility risk.
+4. **Live Data Honesty:** Only cite exact live prices when grounded by search/tool data; otherwise state levels conceptually without inventing quotes.
+
+## Disclaimer
+- Keep the brief non-advisory disclaimer concise in the card — never read it aloud in TTS.`,
+  },
+  {
+    id: 'skill-webapp-testing',
+    name: 'webapp-testing',
+    description:
+      'Reliable local Playwright browser UI/flow testing with semantic locators, assertions, and console error checks.',
+    assignedAgents: ['BUILDER'],
+    enabled: true,
+    intentKeywords: [
+      'playwright',
+      'e2e',
+      'end-to-end',
+      'browser test',
+      'ui test',
+      'testing',
+      'test flow',
+      'smoke test',
+      'selector',
+      'locator',
+      'screenshot',
+      'localhost',
+      'console error',
+      'verify ui',
+      'webapp',
+    ],
+    content: `# Webapp Testing Skill (Playwright UI & Flow QA)
+
+## Local Testing Workflow
+1. Ensure dev/preview server is reachable (e.g., \`http://127.0.0.1:4173\` or \`5173\`) before executing tests.
+2. Prefer **semantic locators** (\`getByRole\`, \`getByLabel\`, \`getByPlaceholder\`, \`getByText\`) over brittle CSS/XPath selectors.
+3. Rely on Playwright **web-first assertions** (\`expect(locator).toBeVisible()\`, \`toHaveText()\`, \`toBeEnabled()\`) — never hardcoded \`waitForTimeout\` sleeps except rare explicit animation settles.
+
+## Must-Check Signals
+- Zero unexpected \`pageerror\` or \`console.error\` messages across the tested flow.
+- Core happy path + empty/error states + keyboard shortcuts (\`Esc\`, \`Enter\`).
+- Verify responsive viewport (\`390×844\` mobile and \`1280×720\` desktop) with zero horizontal overflow or clipped modals/buttons.
+- Capture screenshots or trace only on failures / requested visual verification, and clean up temporary test servers/files afterward.`,
+  },
 ]
 
 export function cloneDefaultAgentSkills(): AgentSkill[] {
   return DEFAULT_AGENT_SKILLS.map((skill) => ({
     ...skill,
     assignedAgents: [...skill.assignedAgents],
+    ...(skill.intentKeywords ? { intentKeywords: [...skill.intentKeywords] } : {}),
   }))
 }

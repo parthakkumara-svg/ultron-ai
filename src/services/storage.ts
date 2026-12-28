@@ -74,10 +74,20 @@ function sanitizeAgentBrains(raw: unknown): Partial<Record<AgentRole, AgentBrain
   return output
 }
 
+const SKILLS_SEED_KEY = 'ultron.skillsSeedVersion'
+const CURRENT_SKILLS_SEED_VERSION = 'v2'
+
 function sanitizeAgentSkills(raw: unknown): AgentSkill[] {
   // Seed defaults for brand-new or pre-skills localStorage records
-  if (raw === undefined) return cloneDefaultAgentSkills()
-  if (!Array.isArray(raw)) return cloneDefaultAgentSkills()
+  if (raw === undefined || !Array.isArray(raw)) {
+    try {
+      window.localStorage.setItem(SKILLS_SEED_KEY, CURRENT_SKILLS_SEED_VERSION)
+    } catch {
+      // Ignore quota/storage errors
+    }
+    return cloneDefaultAgentSkills()
+  }
+
   const output: AgentSkill[] = []
   const seenIds = new Set<string>()
   for (const item of raw) {
@@ -104,6 +114,16 @@ function sanitizeAgentSkills(raw: unknown): AgentSkill[] {
           ),
         )
       : []
+    const intentKeywords = Array.isArray(rec.intentKeywords)
+      ? Array.from(
+          new Set(
+            rec.intentKeywords
+              .filter((k): k is string => typeof k === 'string')
+              .map((k) => k.trim().toLowerCase().slice(0, 48))
+              .filter(Boolean),
+          ),
+        ).slice(0, 40)
+      : undefined
     output.push({
       id,
       name: rec.name.trim().slice(0, 64),
@@ -111,9 +131,32 @@ function sanitizeAgentSkills(raw: unknown): AgentSkill[] {
       content: rec.content.slice(0, 8000),
       assignedAgents,
       enabled: typeof rec.enabled === 'boolean' ? rec.enabled : true,
+      ...(intentKeywords && intentKeywords.length > 0 ? { intentKeywords } : {}),
     })
     if (output.length >= 40) break
   }
+
+  // One-time migration: append any newly introduced built-in skills for users upgrading from v1
+  let seedVersion: string | null = null
+  try {
+    seedVersion = window.localStorage.getItem(SKILLS_SEED_KEY)
+  } catch {
+    seedVersion = null
+  }
+  if (seedVersion !== CURRENT_SKILLS_SEED_VERSION) {
+    for (const defSkill of cloneDefaultAgentSkills()) {
+      if (!seenIds.has(defSkill.id) && output.length < 40) {
+        output.push(defSkill)
+        seenIds.add(defSkill.id)
+      }
+    }
+    try {
+      window.localStorage.setItem(SKILLS_SEED_KEY, CURRENT_SKILLS_SEED_VERSION)
+    } catch {
+      // Ignore quota/storage errors
+    }
+  }
+
   return output
 }
 

@@ -6,6 +6,7 @@ Provides safe, workspace-scoped FFmpeg media tools for ULTRON.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
@@ -231,12 +232,23 @@ def _escape_ffmpeg_filter_path(path: Path) -> str:
     return posix
 
 
+_WHISPER_MODELS: dict[str, Any] = {}
+ALLOWED_WHISPER_MODELS = {"tiny", "base", "small", "medium", "large-v3", "distil-small.en"}
+
+
+def _detect_whisper() -> bool:
+    return importlib.util.find_spec("faster_whisper") is not None
+
+
 @app.get("/health", response_model=HealthResponse)
 def health() -> HealthResponse:
+    skills = ["ffmpeg"]
+    if _detect_whisper():
+        skills.append("whisper")
     return HealthResponse(
         status="ok",
         ffmpeg=_detect_ffmpeg(),
-        skills=["ffmpeg"],
+        skills=skills,
     )
 
 
@@ -469,6 +481,316 @@ async def ffmpeg_captions(
     return {
         "ok": True,
         "cues_count": cues_count,
+        "filename": out_name,
+        "output_path": str(out_path),
+        "download_url": f"/files/{out_name}",
+    }
+
+
+def _probe_media_meta(ffprobe_bin: str, input_path: Path) -> tuple[float, bool]:
+    """Return (duration_seconds, has_audio_stream) via ffprobe."""
+    proc = subprocess.run(
+        [
+            ffprobe_bin,
+            "-v",
+            "error",
+            "-print_format",
+            "json",
+            "-show_format",
+            "-show_streams",
+            str(input_path),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise HTTPException(
+            status_code=400,
+            detail=f"ffprobe failed: {(proc.stderr or proc.stdout).strip()[:300]}",
+        )
+    data = json.loads(proc.stdout or "{}")
+    streams = data.get("streams") or []
+    fmt = data.get("format") or {}
+    has_audio = any(s.get("codec_type") == "audio" for s in streams)
+    raw_dur = fmt.get("duration")
+    if raw_dur is None:
+        raw_dur = next((s.get("duration") for s in streams if s.get("duration") is not None), 0.0)
+    try:
+        duration = max(0.0, float(raw_dur))
+    except (TypeError, ValueError):
+        duration = 0.0
+    return duration, has_audio
+
+
+def _parse_silence_intervals(stderr_text: str, total_duration: float) -> list[tuple[float, float]]:
+    starts: list[float] = []
+    intervals: list[tuple[float, float]] = []
+    for line in stderr_text.splitlines():
+        m_start = re.search(r"silence_start:\s*([0-9.]+)", line)
+        if m_start:
+            starts.append(float(m_start.group(1)))
+            continue
+        m_end = re.search(r"silence_end:\s*([0-9.]+)", line)
+        if m_end and starts:
+            s = starts.pop(0)
+            e = float(m_end.group(1))
+            if e > s:
+                intervals.append((s, e))
+    # Handle trailing silence that runs until EOF
+    for s in starts:
+        if total_duration > s:
+            intervals.append((s, total_duration))
+    return sorted(intervals)
+
+
+def _build_keep_segments(
+    silences: list[tuple[float, float]],
+    total_duration: float,
+    pad: float,
+) -> list[tuple[float, float]]:
+    if total_duration <= 0 or not silences:
+        return [(0.0, total_duration)] if total_duration > 0 else []
+
+    keeps: list[tuple[float, float]] = []
+    cursor = 0.0
+    for s_start, s_end in silences:
+        # Preserve `pad` seconds only at interior speech boundaries (not at t=0 or EOF)
+        lead_pad = 0.0 if s_start <= 0.01 else pad
+        tail_pad = 0.0 if s_end >= total_duration - 0.01 else pad
+        cut_start = min(total_duration, max(0.0, s_start + lead_pad))
+        cut_end = min(total_duration, max(0.0, s_end - tail_pad))
+        if cut_end <= cut_start:
+            continue
+        if cut_start > cursor:
+            keeps.append((cursor, cut_start))
+        cursor = max(cursor, cut_end)
+    if cursor < total_duration:
+        keeps.append((cursor, total_duration))
+
+    # Merge any touching/overlapping segments and drop tiny slivers (< 40ms)
+    merged: list[tuple[float, float]] = []
+    for s, e in keeps:
+        if e - s < 0.04:
+            continue
+        if merged and s <= merged[-1][1] + 0.02:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], e))
+        else:
+            merged.append((s, e))
+    return merged
+
+
+@app.post("/tools/ffmpeg/remove-silence")
+async def ffmpeg_remove_silence(
+    file: Optional[UploadFile] = File(default=None),
+    path: Optional[str] = Form(default=None),
+    noise: str = Form(default="-35dB"),
+    min_silence: float = Form(default=0.5),
+    pad: float = Form(default=0.1),
+) -> dict[str, Any]:
+    clean_noise = noise.strip()
+    if not re.match(r"^-?\d+(?:\.\d+)?dB$", clean_noise):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid noise threshold. Use decibel format like '-35dB'.",
+        )
+    if min_silence <= 0 or min_silence > 30:
+        raise HTTPException(status_code=400, detail="min_silence must be between 0 and 30 seconds.")
+    if pad < 0 or pad > 2:
+        raise HTTPException(status_code=400, detail="pad must be between 0 and 2 seconds.")
+
+    ffmpeg_bin = _require_binary("ffmpeg")
+    ffprobe_bin = _require_binary("ffprobe")
+    input_path = await _materialize_input_video(file, path)
+    total_duration, has_audio = _probe_media_meta(ffprobe_bin, input_path)
+
+    if not has_audio:
+        raise HTTPException(
+            status_code=400,
+            detail="Input video has no audio stream for silence detection.",
+        )
+
+    detect_cmd = [
+        ffmpeg_bin,
+        "-hide_banner",
+        "-i",
+        str(input_path),
+        "-af",
+        f"silencedetect=noise={clean_noise}:d={min_silence:.3f}",
+        "-f",
+        "null",
+        "-",
+    ]
+    detect_proc = subprocess.run(detect_cmd, capture_output=True, text=True, timeout=180, check=False)
+    if detect_proc.returncode != 0:
+        raise HTTPException(
+            status_code=500,
+            detail=f"silencedetect failed: {(detect_proc.stderr or detect_proc.stdout).strip()[-320:]}",
+        )
+
+    silences = _parse_silence_intervals(detect_proc.stderr or "", total_duration)
+    keeps = _build_keep_segments(silences, total_duration, pad)
+    if not keeps:
+        raise HTTPException(
+            status_code=400,
+            detail="No speech detected above the silence threshold. Try a lower noise value (e.g. '-42dB').",
+        )
+
+    out_name = f"nosilence_{uuid.uuid4().hex[:8]}_{Path(input_path.name).stem[:40]}.mp4"
+    out_path = (OUTPUTS_DIR / out_name).resolve()
+
+    if len(keeps) == 1 and abs(keeps[0][0]) < 0.02 and abs(keeps[0][1] - total_duration) < 0.05:
+        shutil.copy2(input_path, out_path)
+        output_duration = total_duration
+    else:
+        expr = "+".join(f"between(t,{s:.3f},{e:.3f})" for s, e in keeps)
+        filter_script = (
+            f"[0:v]select='{expr}',setpts=N/FRAME_RATE/TB[v];"
+            f"[0:a]aselect='{expr}',asetpts=N/SR/TB[a]"
+        )
+        script_path = UPLOADS_DIR / f"filter_{uuid.uuid4().hex[:10]}.txt"
+        script_path.write_text(filter_script, encoding="utf-8")
+        try:
+            render_cmd = [
+                ffmpeg_bin,
+                "-y",
+                "-i",
+                str(input_path),
+                "-filter_complex_script",
+                str(script_path),
+                "-map",
+                "[v]",
+                "-map",
+                "[a]",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "22",
+                "-c:a",
+                "aac",
+                "-movflags",
+                "+faststart",
+                str(out_path),
+            ]
+            render_proc = subprocess.run(
+                render_cmd,
+                capture_output=True,
+                text=True,
+                timeout=360,
+                check=False,
+            )
+        finally:
+            try:
+                script_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+        if render_proc.returncode != 0 or not out_path.exists() or out_path.stat().st_size == 0:
+            raise HTTPException(
+                status_code=500,
+                detail=f"ffmpeg remove-silence failed: {(render_proc.stderr or render_proc.stdout).strip()[-360:]}",
+            )
+        output_duration = sum(e - s for s, e in keeps)
+
+    return {
+        "ok": True,
+        "noise": clean_noise,
+        "min_silence": min_silence,
+        "pad": pad,
+        "original_duration": round(total_duration, 3),
+        "output_duration": round(output_duration, 3),
+        "removed_seconds": round(max(0.0, total_duration - output_duration), 3),
+        "silence_regions_found": len(silences),
+        "segments_kept": len(keeps),
+        "filename": out_name,
+        "output_path": str(out_path),
+        "download_url": f"/files/{out_name}",
+    }
+
+
+def _get_whisper_model(model_size: str) -> Any:
+    if model_size in _WHISPER_MODELS:
+        return _WHISPER_MODELS[model_size]
+    try:
+        from faster_whisper import WhisperModel  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "faster-whisper is not installed yet. Run `pip install faster-whisper` "
+                "inside local_backend/.venv and restart start_bridge.bat."
+            ),
+        ) from exc
+
+    model = WhisperModel(model_size, compute_type="int8")
+    _WHISPER_MODELS[model_size] = model
+    return model
+
+
+@app.post("/tools/whisper/captions")
+async def whisper_captions(
+    file: Optional[UploadFile] = File(default=None),
+    path: Optional[str] = Form(default=None),
+    language: Optional[str] = Form(default=None),
+    model_size: str = Form(default="small"),
+) -> dict[str, Any]:
+    clean_model = model_size.strip() or "small"
+    if clean_model not in ALLOWED_WHISPER_MODELS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported model_size '{clean_model}'. Choose from: {', '.join(sorted(ALLOWED_WHISPER_MODELS))}",
+        )
+
+    if not _detect_whisper():
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "faster-whisper is not installed yet. Run `pip install faster-whisper` "
+                "inside local_backend/.venv and restart start_bridge.bat."
+            ),
+        )
+
+    input_path = await _materialize_input_video(file, path)
+    model = _get_whisper_model(clean_model)
+
+    lang_arg = language.strip() if language and language.strip() else None
+    try:
+        segments, info = model.transcribe(
+            str(input_path),
+            language=lang_arg,
+            vad_filter=True,
+        )
+        srt_blocks: list[str] = []
+        for idx, seg in enumerate(segments, start=1):
+            text = (getattr(seg, "text", "") or "").strip()
+            if not text:
+                continue
+            start_ts = _format_srt_timestamp(float(getattr(seg, "start", 0.0)))
+            end_ts = _format_srt_timestamp(float(getattr(seg, "end", 0.0)))
+            srt_blocks.append(f"{idx}\n{start_ts} --> {end_ts}\n{text}")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Whisper transcription failed: {exc}",
+        ) from exc
+
+    srt_text = "\n\n".join(srt_blocks) + ("\n" if srt_blocks else "")
+    out_name = f"captions_{uuid.uuid4().hex[:8]}_{Path(input_path.name).stem[:40]}.srt"
+    out_path = (OUTPUTS_DIR / out_name).resolve()
+    out_path.write_text(srt_text, encoding="utf-8")
+
+    return {
+        "ok": True,
+        "model": clean_model,
+        "language": getattr(info, "language", lang_arg),
+        "duration": round(float(getattr(info, "duration", 0.0) or 0.0), 3),
+        "cues_count": len(srt_blocks),
+        "srt_text": srt_text,
         "filename": out_name,
         "output_path": str(out_path),
         "download_url": f"/files/{out_name}",

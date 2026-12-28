@@ -23,6 +23,10 @@ Standalone local Python backend (`Option 2`) for running FFmpeg video tools safe
    .venv\Scripts\activate
    pip install -r requirements.txt
    ```
+   *(Optional)* Enable local **Whisper SRT caption generation** (`POST /tools/whisper/captions`):
+   ```powershell
+   pip install faster-whisper
+   ```
 
 3. Start the local backend:
    ```powershell
@@ -32,7 +36,7 @@ Standalone local Python backend (`Option 2`) for running FFmpeg video tools safe
 4. Connect from the ULTRON web app:
    - Open **Settings → INTEGRATIONS → Local Bridge**.
    - Confirm the Bridge URL (`http://127.0.0.1:8765`).
-   - Click **Test Connection** to verify **Online** + **FFmpeg** detection.
+   - Click **Test Connection** to verify **Online** + **FFmpeg** (and **whisper**, if installed).
 
 ## Security & Configuration
 
@@ -40,14 +44,16 @@ Standalone local Python backend (`Option 2`) for running FFmpeg video tools safe
   ```powershell
   $env:ALLOWED_ORIGINS="http://localhost:5173,https://ultron-ai-six-sigma.vercel.app"
   ```
-- **Workspace boundary:** Any `path` parameter passed to `/tools/ffmpeg/*` is strictly validated to stay inside `local_backend/workspace/`. Uploaded files and rendered outputs are written to `workspace/uploads/` and `workspace/outputs/` (git-ignored).
+- **Workspace boundary:** Any `path` parameter passed to `/tools/*` is strictly validated to stay inside `local_backend/workspace/`. Uploaded files and rendered outputs are written to `workspace/uploads/` and `workspace/outputs/` (git-ignored).
 
 ## Endpoints
 
 | Method | Endpoint | Purpose |
 | --- | --- | --- |
-| `GET` | `/health` | Returns `{ status: "ok", ffmpeg: { installed, version }, skills: ["ffmpeg"] }` |
+| `GET` | `/health` | Returns `{ status: "ok", ffmpeg: { installed, version }, skills: ["ffmpeg", ...("whisper" if importable)] }` |
 | `POST` | `/tools/ffmpeg/info` | Accepts video `file` upload or `path` inside `workspace/`; returns duration, resolution, fps, codecs |
 | `POST` | `/tools/ffmpeg/trim` | Trims between `start` and `end` seconds (stream copy with safe H.264/AAC re-encode fallback) |
+| `POST` | `/tools/ffmpeg/remove-silence` | Runs `silencedetect` + `select`/`aselect` (`noise="-35dB"`, `min_silence=0.5`, `pad=0.1`) without overwriting original |
 | `POST` | `/tools/ffmpeg/captions` | Burns `srt_file`, `srt_text`, or `captions_json` (`[{ start, end, text }]`) onto a video |
-| `GET` | `/files/{filename}` | Downloads rendered outputs from `workspace/outputs/` |
+| `POST` | `/tools/whisper/captions` | Generates `.srt` captions via `faster_whisper` (`WhisperModel("small", compute_type="int8")`); returns graceful HTTP `503` if not installed |
+| `GET` | `/files/{filename}` | Downloads rendered outputs (`.mp4`, `.srt`) from `workspace/outputs/` |

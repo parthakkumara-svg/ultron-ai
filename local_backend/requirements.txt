@@ -2,3 +2,7 @@ fastapi>=0.115.0
 uvicorn[standard]>=0.30.0
 python-multipart>=0.0.9
 pydantic>=2.7.0
+
+# Optional: enable local Whisper SRT caption generation (/tools/whisper/captions)
+# Install manually inside .venv: pip install faster-whisper
+# faster-whisper>=1.0.0

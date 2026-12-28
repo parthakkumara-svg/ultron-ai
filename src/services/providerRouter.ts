@@ -94,9 +94,17 @@ function buildRoleTemperature(role: AgentRole): number {
 }
 
 function buildMaxTokens(role: AgentRole): number {
-  if (role === 'CREATOR') return 1400
-  if (role === 'ARCHITECT' || role === 'BUILDER' || role === 'MARKETER' || role === 'SALES' || role === 'CRITIC' || role === 'TRADER') {
-    return 900
+  if (role === 'CREATOR') return 4096
+  if (
+    role === 'ARCHITECT' ||
+    role === 'BUILDER' ||
+    role === 'MARKETER' ||
+    role === 'SALES' ||
+    role === 'CRITIC' ||
+    role === 'EVOLVER' ||
+    role === 'TRADER'
+  ) {
+    return 2048
   }
   return 600
 }

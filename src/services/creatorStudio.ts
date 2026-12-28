@@ -36,12 +36,12 @@ ${CREATOR_DRAFT_END}
 Rules:
 - Emit VALID double-quoted JSON inside ${CREATOR_DRAFT_START}...${CREATOR_DRAFT_END} (no markdown code fences inside).
 - Put ALL draft content inside that JSON block (keep any text outside it to at most 1 brief sentence).
-- Include 3–8 concise storyboard beats when writing a script/Reel/Short/video edit plan (keep cuts ~2–4s apart and captions 2–5 words).
+- Keep storyboard rows tight and punchy: **3–5 rows for a 30s Reel/Short** (max 6 rows for longer videos), with ~2–4s cuts, 2–5 word captions, and concise 1-line onScreen & brollPrompt values so generation stays fast and never truncates.
 - For Hinglish/Hindi script and spokenSummary, write Hindi words in Devanagari script and keep natural English words in English script so ElevenLabs pronounces them cleanly.
 - CRITICAL: Do NOT emit <<ACTION>> open_url or youtube_search tags unless the user explicitly asked to open or play YouTube.`
 
-const DRAFT_BLOCK_REGEX = /<<CREATOR_DRAFT>>([\s\S]*?)<<END_DRAFT>>/i
-const STRAY_DRAFT_MARKERS_REGEX = /<<\s*(?:CREATOR_DRAFT|END_DRAFT)\s*>>/gi
+const DRAFT_BLOCK_REGEX = /<<\s*CREATOR_DRAFT\s*>>([\s\S]*?)(?:<<\s*END(?:_DRAFT)?\s*>?>|$)/i
+const STRAY_DRAFT_MARKERS_REGEX = /<<\s*(?:CREATOR_DRAFT|END_DRAFT|END)\s*>?>?/gi
 
 function cleanString(value: unknown): string {
   if (typeof value !== 'string') return ''
@@ -182,6 +182,259 @@ export function formatStoryboardTableMarkdown(rows: CreatorStoryboardRow[]): str
   return [header, divider, ...body].join('\n')
 }
 
+function mapDraftObject(parsed: Record<string, unknown>): CreatorDraft | null {
+  const title = cleanString(parsed.title ?? parsed.Title)
+  const hook = cleanString(parsed.hook ?? parsed.Hook)
+  const script = cleanString(parsed.script ?? parsed.Script)
+  const description = cleanString(parsed.description ?? parsed.Description)
+  const tags = normalizeTags(parsed.tags ?? parsed.Tags)
+  const thumbnailPrompt = cleanString(
+    parsed.thumbnailPrompt ?? parsed.thumbnail_prompt ?? parsed.thumbnail ?? parsed['Thumbnail Prompt'],
+  )
+  const veoPrompts = normalizeVeoPrompts(
+    parsed.veoPrompts ??
+      parsed.veo_prompts ??
+      parsed.videoPrompts ??
+      parsed.video_prompts ??
+      parsed.scenes ??
+      parsed['Video / Veo Prompts'],
+  )
+  const storyboard = normalizeStoryboard(
+    parsed.storyboard ??
+      parsed.editPlan ??
+      parsed.edit_plan ??
+      parsed['Storyboard / Edit Plan'] ??
+      parsed.Storyboard,
+  )
+  const spokenSummary = cleanString(parsed.spokenSummary ?? parsed.spoken_summary ?? parsed.summary)
+
+  // Require a title and at least one substantive field so random JSON isn't mistaken for a draft
+  if (!title || (!hook && !script && !description && storyboard.length === 0)) return null
+
+  return {
+    title,
+    hook,
+    script,
+    description,
+    tags,
+    thumbnailPrompt,
+    veoPrompts,
+    ...(storyboard.length > 0 ? { storyboard } : {}),
+    ...(spokenSummary ? { spokenSummary } : {}),
+  }
+}
+
+function decodeJsonStringLiteral(rawContent: string): string {
+  try {
+    return JSON.parse(`"${rawContent}"`) as string
+  } catch {
+    return rawContent
+      .replace(/\\n/g, '\n')
+      .replace(/\\r/g, '\r')
+      .replace(/\\t/g, '\t')
+      .replace(/\\"/g, '"')
+      .replace(/\\\\/g, '\\')
+  }
+}
+
+function extractPartialStringField(source: string, keys: string[]): string {
+  for (const key of keys) {
+    const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const re = new RegExp(`"${escapedKey}"\\s*:\\s*"((?:\\\\.|[^"\\\\])*)"`, 'i')
+    const match = source.match(re)
+    if (match?.[1] !== undefined) {
+      return cleanString(decodeJsonStringLiteral(match[1]))
+    }
+  }
+  return ''
+}
+
+function extractPartialStringArray(source: string, keys: string[]): string[] {
+  for (const key of keys) {
+    const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const startMatch = source.match(new RegExp(`"${escapedKey}"\\s*:\\s*\\[`, 'i'))
+    if (!startMatch || startMatch.index === undefined) continue
+    const slice = source.slice(startMatch.index + startMatch[0].length)
+    const items: string[] = []
+    let i = 0
+    while (i < slice.length) {
+      const ch = slice[i]
+      if (ch === ']') break
+      if (ch === '"') {
+        let j = i + 1
+        let escaped = false
+        while (j < slice.length) {
+          const c = slice[j]
+          if (escaped) {
+            escaped = false
+          } else if (c === '\\') {
+            escaped = true
+          } else if (c === '"') {
+            items.push(cleanString(decodeJsonStringLiteral(slice.slice(i + 1, j))))
+            i = j
+            break
+          }
+          j += 1
+        }
+        if (j >= slice.length) break
+      }
+      i += 1
+    }
+    if (items.length > 0) return items
+  }
+  return []
+}
+
+function extractCompleteStoryboardObjects(source: string): CreatorStoryboardRow[] {
+  const startMatch = source.match(/"(?:storyboard|editPlan|edit_plan|Storyboard \/ Edit Plan)"\s*:\s*\[/i)
+  if (!startMatch || startMatch.index === undefined) return []
+  const slice = source.slice(startMatch.index + startMatch[0].length)
+  const rawObjects: unknown[] = []
+
+  let depth = 0
+  let objStart = -1
+  let inString = false
+  let escaped = false
+
+  for (let i = 0; i < slice.length; i += 1) {
+    const ch = slice[i]
+    if (inString) {
+      if (escaped) {
+        escaped = false
+      } else if (ch === '\\') {
+        escaped = true
+      } else if (ch === '"') {
+        inString = false
+      }
+      continue
+    }
+    if (ch === '"') {
+      inString = true
+      continue
+    }
+    if (ch === ']' && depth === 0) break
+    if (ch === '{') {
+      if (depth === 0) objStart = i
+      depth += 1
+    } else if (ch === '}') {
+      depth -= 1
+      if (depth === 0 && objStart !== -1) {
+        try {
+          rawObjects.push(JSON.parse(slice.slice(objStart, i + 1)))
+        } catch {
+          // Skip malformed trailing object cleanly
+        }
+        objStart = -1
+      }
+    }
+  }
+
+  return normalizeStoryboard(rawObjects)
+}
+
+function repairTruncatedJson(raw: string): Record<string, unknown> | null {
+  const start = raw.indexOf('{')
+  if (start === -1) return null
+  let snippet = raw.slice(start).trim()
+  // Strip any trailing dangling escape or incomplete punctuation
+  snippet = snippet.replace(/\\+$/, '')
+
+  const stack: string[] = []
+  let inString = false
+  let escaped = false
+  for (let i = 0; i < snippet.length; i += 1) {
+    const ch = snippet[i]
+    if (inString) {
+      if (escaped) {
+        escaped = false
+      } else if (ch === '\\') {
+        escaped = true
+      } else if (ch === '"') {
+        inString = false
+      }
+      continue
+    }
+    if (ch === '"') inString = true
+    else if (ch === '{') stack.push('}')
+    else if (ch === '[') stack.push(']')
+    else if ((ch === '}' || ch === ']') && stack.length > 0 && stack[stack.length - 1] === ch) {
+      stack.pop()
+    }
+  }
+
+  let candidate = snippet
+  if (inString) candidate += '"'
+  // Drop trailing dangling comma or key/colon with no value
+  candidate = candidate.replace(/,\s*("[^"]*"\s*:\s*)?$/, '')
+  candidate = candidate.replace(/,\s*$/, '')
+  if (stack.length > 0) {
+    candidate += stack.reverse().join('')
+  }
+
+  try {
+    const parsed = JSON.parse(candidate) as unknown
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>
+    }
+  } catch {
+    return null
+  }
+  return null
+}
+
+/**
+ * Recovers valid CreatorDraft fields from truncated or slightly malformed JSON
+ * (e.g., missing closing delimiter or trailing `}` cut off mid-storyboard).
+ */
+function recoverPartialDraftObject(raw: string): CreatorDraft | null {
+  const repaired = repairTruncatedJson(raw)
+  if (repaired) {
+    const mapped = mapDraftObject(repaired)
+    if (mapped) return mapped
+  }
+
+  if (!raw.includes('"title"') && !raw.includes('"Title"')) return null
+
+  const title = extractPartialStringField(raw, ['title', 'Title'])
+  const hook = extractPartialStringField(raw, ['hook', 'Hook'])
+  const script = extractPartialStringField(raw, ['script', 'Script'])
+  const description = extractPartialStringField(raw, ['description', 'Description'])
+  const tagsStr =
+    extractPartialStringField(raw, ['tags', 'Tags']) ||
+    extractPartialStringArray(raw, ['tags', 'Tags']).join(', ')
+  const thumbnailPrompt = extractPartialStringField(raw, [
+    'thumbnailPrompt',
+    'thumbnail_prompt',
+    'thumbnail',
+    'Thumbnail Prompt',
+  ])
+  const veoPrompts = normalizeVeoPrompts(
+    extractPartialStringArray(raw, [
+      'veoPrompts',
+      'veo_prompts',
+      'videoPrompts',
+      'video_prompts',
+      'scenes',
+    ]),
+  )
+  const storyboard = extractCompleteStoryboardObjects(raw)
+  const spokenSummary = extractPartialStringField(raw, ['spokenSummary', 'spoken_summary', 'summary'])
+
+  if (!title || (!hook && !script && !description && storyboard.length === 0)) return null
+
+  return {
+    title,
+    hook,
+    script,
+    description,
+    tags: normalizeTags(tagsStr),
+    thumbnailPrompt,
+    veoPrompts,
+    ...(storyboard.length > 0 ? { storyboard } : {}),
+    ...(spokenSummary ? { spokenSummary } : {}),
+  }
+}
+
 function tryParseDraftObject(rawJson: string): CreatorDraft | null {
   const trySlice = (source: string): CreatorDraft | null => {
     const firstBrace = source.indexOf('{')
@@ -190,46 +443,7 @@ function tryParseDraftObject(rawJson: string): CreatorDraft | null {
     try {
       const parsed = JSON.parse(source.slice(firstBrace, lastBrace + 1)) as Record<string, unknown>
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
-
-      const title = cleanString(parsed.title ?? parsed.Title)
-      const hook = cleanString(parsed.hook ?? parsed.Hook)
-      const script = cleanString(parsed.script ?? parsed.Script)
-      const description = cleanString(parsed.description ?? parsed.Description)
-      const tags = normalizeTags(parsed.tags ?? parsed.Tags)
-      const thumbnailPrompt = cleanString(
-        parsed.thumbnailPrompt ?? parsed.thumbnail_prompt ?? parsed.thumbnail ?? parsed['Thumbnail Prompt'],
-      )
-      const veoPrompts = normalizeVeoPrompts(
-        parsed.veoPrompts ??
-          parsed.veo_prompts ??
-          parsed.videoPrompts ??
-          parsed.video_prompts ??
-          parsed.scenes ??
-          parsed['Video / Veo Prompts'],
-      )
-      const storyboard = normalizeStoryboard(
-        parsed.storyboard ??
-          parsed.editPlan ??
-          parsed.edit_plan ??
-          parsed['Storyboard / Edit Plan'] ??
-          parsed.Storyboard,
-      )
-      const spokenSummary = cleanString(parsed.spokenSummary ?? parsed.spoken_summary ?? parsed.summary)
-
-      // Require a title and at least one substantive field so random JSON isn't mistaken for a draft
-      if (!title || (!hook && !script && !description)) return null
-
-      return {
-        title,
-        hook,
-        script,
-        description,
-        tags,
-        thumbnailPrompt,
-        veoPrompts,
-        ...(storyboard.length > 0 ? { storyboard } : {}),
-        ...(spokenSummary ? { spokenSummary } : {}),
-      }
+      return mapDraftObject(parsed)
     } catch {
       return null
     }
@@ -241,9 +455,12 @@ function tryParseDraftObject(rawJson: string): CreatorDraft | null {
 
   const outerFenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)
   if (outerFenced?.[1]) {
-    return trySlice(outerFenced[1].trim())
+    const fencedDraft = trySlice(outerFenced[1].trim())
+    if (fencedDraft) return fencedDraft
+    return recoverPartialDraftObject(outerFenced[1].trim())
   }
-  return null
+
+  return recoverPartialDraftObject(trimmed)
 }
 
 const SECTION_HEADER_REGEX =

@@ -104,9 +104,9 @@ export async function generateGroqReply(
                 : 0.55,
           max_tokens:
             role === 'CREATOR'
-              ? 1200
+              ? 3072
               : isStructuredSpecialist
-                ? 1000
+                ? 2048
                 : role === 'RESEARCHER'
                   ? 520
                   : 220,

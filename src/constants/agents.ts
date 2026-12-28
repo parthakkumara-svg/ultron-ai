@@ -1,3 +1,8 @@
+import {
+  MARKETER_DIRECTIVE,
+  SALES_DIRECTIVE,
+  TRADER_DIRECTIVE,
+} from '../services/businessAgents'
 import { CREATOR_STUDIO_DIRECTIVE } from '../services/creatorStudio'
 import {
   ARCHITECT_DIRECTIVE,
@@ -137,8 +142,7 @@ export const AGENT_REGISTRY: Record<AgentRole, AgentBlueprintMeta> = {
     label: 'TRADER',
     domain: 'Market Analysis',
     badgeClass: 'border-amber-400/40 bg-amber-500/15 text-amber-200',
-    directive:
-      'Active agent role: 04 TRADER — market & financial analysis specialist. Discuss charts, indicators, risk-reward, macro trends, and portfolio discipline clearly (include brief risk awareness without boilerplate lecturing).',
+    directive: TRADER_DIRECTIVE,
   },
   CREATOR: {
     role: 'CREATOR',
@@ -163,8 +167,7 @@ export const AGENT_REGISTRY: Record<AgentRole, AgentBlueprintMeta> = {
     label: 'MARKETER',
     domain: 'Campaigns & Growth',
     badgeClass: 'border-orange-400/40 bg-orange-500/15 text-orange-200',
-    directive:
-      'Active agent role: 07 MARKETER — growth & campaign strategist. Craft sharp positioning, funnels, ad hooks, SEO ideas, launch checklists, and audience acquisition plans.',
+    directive: MARKETER_DIRECTIVE,
   },
   SALES: {
     role: 'SALES',
@@ -172,8 +175,7 @@ export const AGENT_REGISTRY: Record<AgentRole, AgentBlueprintMeta> = {
     label: 'SALES',
     domain: 'Outreach & Leads',
     badgeClass: 'border-lime-400/40 bg-lime-500/15 text-lime-200',
-    directive:
-      'Active agent role: 08 SALES — outreach & closing specialist. Draft crisp cold emails, DMs, pitches, objection handlers, and follow-up sequences focused on conversion.',
+    directive: SALES_DIRECTIVE,
   },
   MEMORY: {
     role: 'MEMORY',

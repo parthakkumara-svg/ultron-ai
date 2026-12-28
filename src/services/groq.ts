@@ -57,8 +57,17 @@ export async function generateGroqReply(
   const key = apiKey.trim()
   if (!key) return null
 
+  const isStructuredSpecialist =
+    role === 'ARCHITECT' ||
+    role === 'BUILDER' ||
+    role === 'CRITIC' ||
+    role === 'EVOLVER' ||
+    role === 'TRADER' ||
+    role === 'MARKETER' ||
+    role === 'SALES'
+
   const preferredModels =
-    preferSmart || role === 'RESEARCHER' || role === 'CREATOR'
+    preferSmart || role === 'RESEARCHER' || role === 'CREATOR' || isStructuredSpecialist
       ? [GROQ_SMART_MODEL, GROQ_FAST_MODEL]
       : [GROQ_FAST_MODEL, GROQ_SMART_MODEL]
 
@@ -71,7 +80,9 @@ export async function generateGroqReply(
     signal?.addEventListener('abort', onExternalAbort, { once: true })
     const timeoutId = window.setTimeout(
       () => controller.abort(),
-      role === 'CREATOR' ? Math.max(REQUEST_TIMEOUT_MS, 14000) : Math.min(REQUEST_TIMEOUT_MS, 9500),
+      role === 'CREATOR' || isStructuredSpecialist
+        ? Math.max(REQUEST_TIMEOUT_MS, 14000)
+        : Math.min(REQUEST_TIMEOUT_MS, 9500),
     )
 
     try {
@@ -85,8 +96,20 @@ export async function generateGroqReply(
         body: JSON.stringify({
           model,
           messages,
-          temperature: role === 'CREATOR' ? 0.75 : role === 'RESEARCHER' ? 0.35 : 0.6,
-          max_tokens: role === 'CREATOR' ? 1200 : role === 'RESEARCHER' ? 520 : 220,
+          temperature:
+            role === 'CREATOR' || role === 'MARKETER'
+              ? 0.75
+              : role === 'RESEARCHER' || role === 'CRITIC' || role === 'BUILDER' || role === 'ARCHITECT'
+                ? 0.3
+                : 0.55,
+          max_tokens:
+            role === 'CREATOR'
+              ? 1200
+              : isStructuredSpecialist
+                ? 1000
+                : role === 'RESEARCHER'
+                  ? 520
+                  : 220,
         }),
       })
 

@@ -104,12 +104,12 @@ Rules:
 - Keep spokenSummary crisp and conversational.
 - Do NOT emit <<ACTION>> open_url tags.`
 
-function cleanString(value: unknown): string {
+export function cleanString(value: unknown): string {
   if (typeof value !== 'string') return ''
   return value.replace(/\r\n/g, '\n').trim()
 }
 
-function cleanStringArray(value: unknown, maxItems = 8): string[] {
+export function cleanStringArray(value: unknown, maxItems = 8): string[] {
   if (Array.isArray(value)) {
     return value
       .map((item) => (typeof item === 'string' ? item.replace(/^\s*(?:\d+[.)]|[-*•])\s*/, '').trim() : ''))
@@ -126,7 +126,7 @@ function cleanStringArray(value: unknown, maxItems = 8): string[] {
   return []
 }
 
-function extractDelimitedBlock(raw: string, start: string, end: string): string | null {
+export function extractDelimitedBlock(raw: string, start: string, end: string): string | null {
   const startIdx = raw.toUpperCase().indexOf(start.toUpperCase())
   if (startIdx === -1) return null
   const afterStart = startIdx + start.length
@@ -135,13 +135,16 @@ function extractDelimitedBlock(raw: string, start: string, end: string): string 
   return slice.trim()
 }
 
-function stripAllDelimiters(raw: string): string {
+export function stripAllDelimiters(raw: string): string {
   return raw
-    .replace(/<<\s*(?:ARCHITECT_PLAN|END_PLAN|BUILDER_SOLUTION|END_SOLUTION|CRITIC_REVIEW|END_REVIEW|EVOLVER_UPGRADE|END_UPGRADE)\s*>>/gi, '')
+    .replace(
+      /<<\s*(?:ARCHITECT_PLAN|END_PLAN|BUILDER_SOLUTION|END_SOLUTION|CRITIC_REVIEW|END_REVIEW|EVOLVER_UPGRADE|END_UPGRADE|TRADER_BRIEF|END_BRIEF|MARKETER_CAMPAIGN|END_CAMPAIGN|SALES_OUTREACH|END_OUTREACH)\s*>>/gi,
+      '',
+    )
     .trim()
 }
 
-function parseJsonObjectSafe(raw: string): Record<string, unknown> | null {
+export function parseJsonObjectSafe(raw: string): Record<string, unknown> | null {
   const tryParseSlice = (source: string): Record<string, unknown> | null => {
     const firstBrace = source.indexOf('{')
     const lastBrace = source.lastIndexOf('}')
@@ -178,7 +181,7 @@ function sanitizeSpokenText(raw: string): string {
     .trim()
 }
 
-function buildShortFallback(text: string, fallback: string): string {
+export function buildShortFallback(text: string, fallback: string): string {
   const cleaned = sanitizeSpokenText(text)
   if (!cleaned) return fallback
   const firstSentence = cleaned.match(/^.{1,180}?[.!?।](?:\s|$)/)?.[0]?.trim()

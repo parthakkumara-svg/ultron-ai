@@ -144,6 +144,7 @@ export function App() {
         onAddNote={engine.addNote}
         onSaveDraftToNotes={engine.saveCreatorDraftNote}
         onSavePlanToNotes={engine.saveArchitectPlanNote}
+        onSaveBriefToNotes={engine.saveTraderBriefNote}
         onToggleNote={engine.toggleNote}
         onDeleteNote={engine.deleteNote}
         onClearNotes={engine.clearNotes}

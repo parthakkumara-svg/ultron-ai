@@ -21,7 +21,19 @@ import {
   BuilderSolutionCard,
   CriticReviewCard,
   EvolverUpgradeCard,
+  MarketerCampaignCard,
+  SalesOutreachCard,
+  TraderBriefCard,
 } from './SpecialistAgentCards'
+import {
+  buildMarketerSpokenSummary,
+  buildSalesSpokenSummary,
+  buildTraderSpokenSummary,
+  getTraderNoteHeader,
+  parseMarketerCampaignFromText,
+  parseSalesOutreachFromText,
+  parseTraderBriefFromText,
+} from '../services/businessAgents'
 import {
   buildCreatorSpokenSummary,
   getCreatorDraftNoteHeader,
@@ -46,6 +58,7 @@ import type {
   ChatMessage,
   CreatorDraft,
   LanguageMode,
+  TraderBrief,
   UltronNote,
 } from '../types/ultron'
 
@@ -68,6 +81,7 @@ interface MemoryDrawerProps {
   onAddNote: (text: string) => void
   onSaveDraftToNotes: (draft: CreatorDraft) => void
   onSavePlanToNotes: (plan: ArchitectPlan) => void
+  onSaveBriefToNotes: (brief: TraderBrief) => void
   onToggleNote: (id: string) => void
   onDeleteNote: (id: string) => void
   onClearNotes: (filter: 'all' | 'completed') => void
@@ -101,6 +115,7 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
   onAddNote,
   onSaveDraftToNotes,
   onSavePlanToNotes,
+  onSaveBriefToNotes,
   onToggleNote,
   onDeleteNote,
   onClearNotes,
@@ -311,12 +326,48 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
                       ? (msg.resultData?.evolverUpgrade ??
                         (msg.agentRole === 'EVOLVER' ? parseEvolverUpgradeFromText(msg.text) : null))
                       : null
+                  const traderBrief =
+                    !isUser &&
+                    !creatorDraft &&
+                    !architectPlan &&
+                    !builderSolution &&
+                    !criticReview &&
+                    !evolverUpgrade
+                      ? (msg.resultData?.traderBrief ??
+                        (msg.agentRole === 'TRADER' ? parseTraderBriefFromText(msg.text) : null))
+                      : null
+                  const marketerCampaign =
+                    !isUser &&
+                    !creatorDraft &&
+                    !architectPlan &&
+                    !builderSolution &&
+                    !criticReview &&
+                    !evolverUpgrade &&
+                    !traderBrief
+                      ? (msg.resultData?.marketerCampaign ??
+                        (msg.agentRole === 'MARKETER' ? parseMarketerCampaignFromText(msg.text) : null))
+                      : null
+                  const salesOutreach =
+                    !isUser &&
+                    !creatorDraft &&
+                    !architectPlan &&
+                    !builderSolution &&
+                    !criticReview &&
+                    !evolverUpgrade &&
+                    !traderBrief &&
+                    !marketerCampaign
+                      ? (msg.resultData?.salesOutreach ??
+                        (msg.agentRole === 'SALES' ? parseSalesOutreachFromText(msg.text) : null))
+                      : null
 
                   const isDraftSaved = creatorDraft
                     ? notes.some((n) => n.text.startsWith(getCreatorDraftNoteHeader(creatorDraft.title)))
                     : false
                   const isPlanSaved = architectPlan
                     ? notes.some((n) => n.text.startsWith(getArchitectNoteHeader(architectPlan.goalSummary)))
+                    : false
+                  const isBriefSaved = traderBrief
+                    ? notes.some((n) => n.text.startsWith(getTraderNoteHeader(traderBrief.marketSummary)))
                     : false
                   const replayText = creatorDraft
                     ? buildCreatorSpokenSummary(creatorDraft, isDraftSaved, languageMode)
@@ -328,9 +379,15 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
                           ? buildCriticSpokenSummary(criticReview, languageMode)
                           : evolverUpgrade
                             ? buildEvolverSpokenSummary(evolverUpgrade, languageMode)
-                            : msg.agentRole === 'RESEARCHER' && msg.resultData?.kind === 'web_sources'
-                              ? stripUrlsForSpeech(msg.text)
-                              : msg.text
+                            : traderBrief
+                              ? buildTraderSpokenSummary(traderBrief, languageMode)
+                              : marketerCampaign
+                                ? buildMarketerSpokenSummary(marketerCampaign, languageMode)
+                                : salesOutreach
+                                  ? buildSalesSpokenSummary(salesOutreach, languageMode)
+                                  : msg.agentRole === 'RESEARCHER' && msg.resultData?.kind === 'web_sources'
+                                    ? stripUrlsForSpeech(msg.text)
+                                    : msg.text
 
                   const scopedCopiedKey = copiedId?.startsWith(`${msg.id}:`)
                     ? copiedId.slice(msg.id.length + 1)
@@ -381,6 +438,33 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
                         <div className="w-full max-w-[96%]">
                           <EvolverUpgradeCard
                             upgrade={evolverUpgrade}
+                            copiedKey={scopedCopiedKey}
+                            onCopyText={(value, key) => void handleCopy(`${msg.id}:${key}`, value)}
+                          />
+                        </div>
+                      ) : traderBrief ? (
+                        <div className="w-full max-w-[96%]">
+                          <TraderBriefCard
+                            brief={traderBrief}
+                            sources={msg.resultData?.sources}
+                            isSavedToNotes={isBriefSaved}
+                            onSaveToNotes={onSaveBriefToNotes}
+                            copiedKey={scopedCopiedKey}
+                            onCopyText={(value, key) => void handleCopy(`${msg.id}:${key}`, value)}
+                          />
+                        </div>
+                      ) : marketerCampaign ? (
+                        <div className="w-full max-w-[96%]">
+                          <MarketerCampaignCard
+                            campaign={marketerCampaign}
+                            copiedKey={scopedCopiedKey}
+                            onCopyText={(value, key) => void handleCopy(`${msg.id}:${key}`, value)}
+                          />
+                        </div>
+                      ) : salesOutreach ? (
+                        <div className="w-full max-w-[96%]">
+                          <SalesOutreachCard
+                            outreach={salesOutreach}
                             copiedKey={scopedCopiedKey}
                             onCopyText={(value, key) => void handleCopy(`${msg.id}:${key}`, value)}
                           />

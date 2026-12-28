@@ -20,14 +20,27 @@ const PURE_CODE_DEBUG_PATTERN =
 const PLACEHOLDER_REPLY_PATTERN =
   /^(?:yeh\s+lijiye|ये\s+लीजिए|here\s+are\s+(?:the|your)|abhi\s+(?:screen|search)|i(?:'m|\s+am)\s+(?:pulling|fetching|showing)|maine\s+search\s+kar\s+diya|मैंने\s+सर्च\s+कर\s+दिया|search\s+results?\s+(?:aa|ready|on\s+screen|नीचे|यहाँ)|दिखा\s+रहा\s+हूँ|ला\s+रहा\s+हूँ)/iu
 
+const TRADER_LIVE_PATTERN =
+  /\b(?:price|prices|rate|today|aaj|latest|news|headlines?|live|current|currently|right\s+now|abhi|trend|trends|trending|update|updates|market\s+kaisa|kitna|kitne|nifty|sensex|bank\s*nifty|bitcoin|btc|eth|ethereum|crypto|gold|silver|usd|inr|share\s+price|stock\s+price|how\s+is\s+the\s+market)\b|आज|ताज़ा|ताजा|खबर|भाव|कीमत|निफ्टी|सेंसेक्स|बिटकॉइन|क्रिप्टो|मार्केट\s+कैसा/iu
+
 /**
  * Determines whether a turn should fetch live web search snippets before calling Gemini/Groq.
- * Strictly gated to RESEARCHER role so OPERATOR, CREATOR, and casual GENERAL greetings never search.
+ * Enabled for RESEARCHER (required grounding) and TRADER (optional live market/price context).
  */
 export function shouldTriggerLiveWebSearch(rawInput: string, role: AgentRole): boolean {
-  if (role !== 'RESEARCHER') return false
+  if (role !== 'RESEARCHER' && role !== 'TRADER') return false
   const clean = stripSurroundingQuotes(rawInput)
   if (!clean || clean.length < 4) return false
+
+  if (role === 'TRADER') {
+    if (
+      /\b(?:explain|strategy|strategies|what\s+is|difference\s+between|how\s+does)\b/i.test(clean) &&
+      !/\b(?:today|aaj|latest|news|current|live|price|rate|kaisa|now|abhi)\b/i.test(clean)
+    ) {
+      return false
+    }
+    return TRADER_LIVE_PATTERN.test(clean)
+  }
 
   if (
     PURE_CODE_DEBUG_PATTERN.test(clean) &&

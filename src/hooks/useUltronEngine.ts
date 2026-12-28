@@ -93,6 +93,16 @@ import {
   stripUrlsForSpeech,
 } from '../services/webSearch'
 import {
+  buildMarketerSpokenSummary,
+  buildSalesSpokenSummary,
+  buildTraderSpokenSummary,
+  formatTraderBriefForNote,
+  getTraderNoteHeader,
+  parseMarketerCampaign,
+  parseSalesOutreach,
+  parseTraderBrief,
+} from '../services/businessAgents'
+import {
   buildArchitectSpokenSummary,
   buildBuilderSpokenSummary,
   buildCriticSpokenSummary,
@@ -109,6 +119,7 @@ import type {
   ActionResultData,
   ArchitectPlan,
   CreatorDraft,
+  TraderBrief,
   WebSearchSource,
   ActiveTimer,
   AgentRole,
@@ -1563,7 +1574,7 @@ export function useUltronEngine() {
             console.info(
               `[ULTRON WebSearch] Grounded with ${webSources.length} source(s) via ${searchRes.source}`,
             )
-          } else {
+          } else if (routedRole === 'RESEARCHER') {
             console.warn(
               '[ULTRON WebSearch] Live search returned empty or failed:',
               searchRes.error || 'No results',
@@ -1814,6 +1825,51 @@ export function useUltronEngine() {
               evolverUpgrade: evolverParsed.upgrade,
             }
           }
+        } else if (finalAgentRole === 'TRADER') {
+          const traderParsed = parseTraderBrief(result.rawText)
+          if (traderParsed.brief) {
+            finalDisplayText = traderParsed.cleanText
+            finalSpeechText = buildTraderSpokenSummary(
+              traderParsed.brief,
+              settingsRef.current.languageMode,
+            )
+            resultData = {
+              kind: 'trader_brief',
+              traderBrief: traderParsed.brief,
+              ...(webSources.length > 0 ? { sources: webSources } : {}),
+            }
+          } else if (webSources.length > 0) {
+            resultData = {
+              kind: 'web_sources',
+              sources: webSources,
+            }
+          }
+        } else if (finalAgentRole === 'MARKETER') {
+          const marketerParsed = parseMarketerCampaign(result.rawText)
+          if (marketerParsed.campaign) {
+            finalDisplayText = marketerParsed.cleanText
+            finalSpeechText = buildMarketerSpokenSummary(
+              marketerParsed.campaign,
+              settingsRef.current.languageMode,
+            )
+            resultData = {
+              kind: 'marketer_campaign',
+              marketerCampaign: marketerParsed.campaign,
+            }
+          }
+        } else if (finalAgentRole === 'SALES') {
+          const salesParsed = parseSalesOutreach(result.rawText)
+          if (salesParsed.outreach) {
+            finalDisplayText = salesParsed.cleanText
+            finalSpeechText = buildSalesSpokenSummary(
+              salesParsed.outreach,
+              settingsRef.current.languageMode,
+            )
+            resultData = {
+              kind: 'sales_outreach',
+              salesOutreach: salesParsed.outreach,
+            }
+          }
         } else if (webSources.length > 0) {
           finalAgentRole = 'RESEARCHER'
           if (isPlaceholderSearchReply(finalDisplayText)) {
@@ -1838,7 +1894,10 @@ export function useUltronEngine() {
           finalAgentRole === 'ARCHITECT' ||
           finalAgentRole === 'BUILDER' ||
           finalAgentRole === 'CRITIC' ||
-          finalAgentRole === 'EVOLVER'
+          finalAgentRole === 'EVOLVER' ||
+          finalAgentRole === 'TRADER' ||
+          finalAgentRole === 'MARKETER' ||
+          finalAgentRole === 'SALES'
         ) {
           finalSpeechText = stripUrlsForSpeech(finalSpeechText)
         }
@@ -2892,6 +2951,45 @@ export function useUltronEngine() {
     [playConfirmChimeIfEnabled, pushToast],
   )
 
+  const saveTraderBriefNote = useCallback(
+    (brief: TraderBrief, options?: { silent?: boolean }): boolean => {
+      const header = getTraderNoteHeader(brief.marketSummary)
+      const current = notesRef.current
+      if (current.some((n) => n.text.startsWith(header))) {
+        if (!options?.silent) {
+          pushToast({
+            kind: 'info',
+            title: 'Already in Notes',
+            message: `Market brief (${brief.bias}) is already saved in the Notes tab.`,
+            durationMs: 2800,
+          })
+        }
+        return false
+      }
+      const noteText = formatTraderBriefForNote(brief)
+      const newNote: UltronNote = {
+        id: makeId('note'),
+        text: noteText,
+        completed: false,
+        createdAt: Date.now(),
+      }
+      const updated = [newNote, ...current].slice(0, 120)
+      notesRef.current = updated
+      setNotes(updated)
+      playConfirmChimeIfEnabled()
+      if (!options?.silent) {
+        pushToast({
+          kind: 'success',
+          title: 'Brief Saved to Notes',
+          message: `Market brief (${brief.bias}) added to Notes.`,
+          durationMs: 3200,
+        })
+      }
+      return true
+    },
+    [playConfirmChimeIfEnabled, pushToast],
+  )
+
   const toggleNote = useCallback(
     (id: string) => {
       sfxEngine.unlock()
@@ -3293,6 +3391,7 @@ export function useUltronEngine() {
     addNote,
     saveCreatorDraftNote,
     saveArchitectPlanNote,
+    saveTraderBriefNote,
     toggleNote,
     deleteNote,
     clearNotes,

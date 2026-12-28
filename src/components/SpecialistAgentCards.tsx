@@ -1,26 +1,41 @@
 import React from 'react'
 import {
   AlertTriangle,
+  BarChart3,
   BookmarkCheck,
   BookmarkPlus,
   Check,
   Code2,
   Compass,
   Copy,
+  ExternalLink,
+  Globe,
+  Mail,
+  Megaphone,
   ShieldAlert,
   TrendingUp,
 } from 'lucide-react'
+import {
+  formatMarketerCampaignText,
+  formatSalesOutreachText,
+  formatTraderBriefText,
+} from '../services/businessAgents'
 import {
   formatArchitectPlanText,
   formatBuilderSolutionText,
   formatCriticReviewText,
   formatEvolverUpgradeText,
 } from '../services/specialistAgents'
+import { getSourceChipLabel } from '../services/webSearch'
 import type {
   ArchitectPlan,
   BuilderSolution,
   CriticReview,
   EvolverUpgrade,
+  MarketerCampaign,
+  SalesOutreach,
+  TraderBrief,
+  WebSearchSource,
 } from '../types/ultron'
 
 interface CardCopyProps {
@@ -525,3 +540,383 @@ export const EvolverUpgradeCard: React.FC<EvolverUpgradeCardProps> = ({
     </div>
   )
 }
+
+/* -------------------------------------------------------------------------- */
+/*                                 04 TRADER                                  */
+/* -------------------------------------------------------------------------- */
+
+const BIAS_BADGE_CLASS: Record<TraderBrief['bias'], string> = {
+  BULLISH: 'border-emerald-400/45 bg-emerald-500/20 text-emerald-200',
+  BEARISH: 'border-rose-400/45 bg-rose-500/20 text-rose-200',
+  NEUTRAL: 'border-amber-400/45 bg-amber-500/20 text-amber-200',
+}
+
+interface TraderBriefCardProps {
+  brief: TraderBrief
+  sources?: WebSearchSource[]
+  isSavedToNotes: boolean
+  onSaveToNotes: (brief: TraderBrief) => void
+  copiedKey: string | null
+  onCopyText: (text: string, key: string) => void
+}
+
+export const TraderBriefCard: React.FC<TraderBriefCardProps> = ({
+  brief,
+  sources,
+  isSavedToNotes,
+  onSaveToNotes,
+  copiedKey,
+  onCopyText,
+}) => {
+  const fullText = formatTraderBriefText(brief)
+
+  return (
+    <div className="overflow-hidden rounded-2xl rounded-bl-sm border border-amber-400/30 bg-[#120b03]/95 shadow-[0_0_24px_rgba(245,158,11,0.08)]">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-400/20 bg-amber-500/[0.1] px-3 py-2">
+        <div className="flex items-center gap-1.5">
+          <BarChart3 className="h-3.5 w-3.5 text-amber-300" />
+          <span className="font-mono text-[9px] font-semibold tracking-[0.16em] text-amber-200 uppercase">
+            Market Brief
+          </span>
+          <span
+            className={`rounded border px-1.5 py-[1px] font-mono text-[8px] font-bold tracking-[0.1em] uppercase ${BIAS_BADGE_CLASS[brief.bias]}`}
+          >
+            {brief.bias}
+          </span>
+        </div>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => onSaveToNotes(brief)}
+            className={`inline-flex cursor-pointer items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[9px] transition-colors ${
+              isSavedToNotes
+                ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200'
+                : 'border-amber-400/30 bg-amber-500/10 text-amber-100 hover:border-amber-300/60 hover:bg-amber-500/20'
+            }`}
+          >
+            {isSavedToNotes ? (
+              <BookmarkCheck className="h-2.5 w-2.5" />
+            ) : (
+              <BookmarkPlus className="h-2.5 w-2.5" />
+            )}
+            <span>{isSavedToNotes ? 'Saved' : 'Save'}</span>
+          </button>
+          <MiniCopyBtn
+            label="Copy"
+            copyKey="trader-all"
+            value={fullText}
+            copiedKey={copiedKey}
+            onCopy={onCopyText}
+            accentHover="hover:border-amber-400/50 hover:bg-amber-500/20"
+          />
+        </div>
+      </div>
+
+      <div className="divide-y divide-amber-400/12">
+        <div className="px-3 py-2.5">
+          <div className="mb-1 font-mono text-[8px] font-semibold tracking-[0.14em] text-amber-300/85 uppercase">
+            Market Summary
+          </div>
+          <p className="text-[12px] leading-relaxed text-amber-50/95">{brief.marketSummary}</p>
+        </div>
+
+        {brief.keyLevels.length > 0 && (
+          <div className="px-3 py-2.5">
+            <div className="mb-1.5 font-mono text-[8px] font-semibold tracking-[0.14em] text-amber-300/85 uppercase">
+              Key Levels / Watchlist
+            </div>
+            <ul className="space-y-1">
+              {brief.keyLevels.map((level, idx) => (
+                <li
+                  key={`${level}-${idx}`}
+                  className="flex items-start gap-1.5 text-[11px] leading-relaxed text-white/82"
+                >
+                  <span className="mt-[6px] h-1 w-1 shrink-0 rounded-full bg-amber-300" />
+                  <span>{level}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {brief.riskNote && (
+          <div className="bg-amber-500/[0.04] px-3 py-2.5">
+            <div className="mb-1 flex items-center gap-1 font-mono text-[8px] font-semibold tracking-[0.14em] text-amber-300/85 uppercase">
+              <AlertTriangle className="h-2.5 w-2.5" />
+              <span>Risk &amp; Position Note</span>
+            </div>
+            <p className="text-[11px] leading-relaxed text-white/80">{brief.riskNote}</p>
+          </div>
+        )}
+
+        {sources && sources.length > 0 && (
+          <div className="px-3 py-2">
+            <div className="mb-1.5 flex items-center gap-1 font-mono text-[8px] font-semibold tracking-[0.14em] text-emerald-300/85 uppercase">
+              <Globe className="h-2.5 w-2.5" />
+              <span>Sources</span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {sources.map((src, idx) => (
+                <a
+                  key={`${src.url}-${idx}`}
+                  href={src.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={src.snippet || src.title}
+                  className="inline-flex max-w-full items-center gap-1 rounded-md border border-emerald-400/28 bg-emerald-500/[0.08] px-2 py-0.5 text-[10px] text-emerald-100/90 transition-colors hover:border-emerald-300/60 hover:bg-emerald-500/20 hover:text-white"
+                >
+                  <span className="max-w-[170px] truncate">{getSourceChipLabel(src)}</span>
+                  <ExternalLink className="h-2.5 w-2.5 shrink-0 text-emerald-300/80" />
+                </a>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="px-3 py-1.5">
+          <p className="font-mono text-[9px] leading-snug text-white/42">{brief.disclaimer}</p>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/* -------------------------------------------------------------------------- */
+/*                                07 MARKETER                                 */
+/* -------------------------------------------------------------------------- */
+
+interface MarketerCampaignCardProps {
+  campaign: MarketerCampaign
+  copiedKey: string | null
+  onCopyText: (text: string, key: string) => void
+}
+
+export const MarketerCampaignCard: React.FC<MarketerCampaignCardProps> = ({
+  campaign,
+  copiedKey,
+  onCopyText,
+}) => {
+  const fullText = formatMarketerCampaignText(campaign)
+
+  return (
+    <div className="overflow-hidden rounded-2xl rounded-bl-sm border border-orange-400/30 bg-[#130803]/95 shadow-[0_0_24px_rgba(249,115,22,0.08)]">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-orange-400/20 bg-orange-500/[0.1] px-3 py-2">
+        <div className="flex items-center gap-1.5">
+          <Megaphone className="h-3.5 w-3.5 text-orange-300" />
+          <span className="font-mono text-[9px] font-semibold tracking-[0.16em] text-orange-200 uppercase">
+            Growth Campaign
+          </span>
+        </div>
+        <MiniCopyBtn
+          label="Copy All"
+          copyKey="marketer-all"
+          value={fullText}
+          copiedKey={copiedKey}
+          onCopy={onCopyText}
+          accentHover="hover:border-orange-400/50 hover:bg-orange-500/20"
+        />
+      </div>
+
+      <div className="divide-y divide-orange-400/12">
+        <div className="px-3 py-2.5">
+          <div className="mb-1 font-mono text-[8px] font-semibold tracking-[0.14em] text-orange-300/85 uppercase">
+            Campaign Goal
+          </div>
+          <p className="text-[12px] leading-relaxed text-orange-50/95">{campaign.campaignGoal}</p>
+          {campaign.hook && (
+            <div className="mt-2 rounded-lg border border-orange-400/22 bg-orange-500/[0.06] px-2.5 py-2">
+              <div className="mb-0.5 flex items-center justify-between gap-2">
+                <span className="font-mono text-[8px] font-semibold tracking-[0.14em] text-orange-300/85 uppercase">
+                  Hook
+                </span>
+                <MiniCopyBtn
+                  copyKey="marketer-hook"
+                  value={campaign.hook}
+                  copiedKey={copiedKey}
+                  onCopy={onCopyText}
+                  accentHover="hover:border-orange-400/50 hover:bg-orange-500/20"
+                />
+              </div>
+              <p className="text-[11.5px] font-medium leading-relaxed text-white/95">
+                {campaign.hook}
+              </p>
+            </div>
+          )}
+        </div>
+
+        {campaign.channelCopies.length > 0 && (
+          <div className="space-y-2 px-3 py-2.5">
+            <div className="font-mono text-[8px] font-semibold tracking-[0.14em] text-orange-300/85 uppercase">
+              Channel Copy / Captions
+            </div>
+            {campaign.channelCopies.map((item, idx) => (
+              <div
+                key={`${item.channel}-${idx}`}
+                className="rounded-lg border border-orange-400/18 bg-black/45 px-2.5 py-2"
+              >
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <span className="font-mono text-[9px] font-semibold tracking-[0.1em] text-orange-200 uppercase">
+                    {item.channel}
+                  </span>
+                  <MiniCopyBtn
+                    label="Copy"
+                    copyKey={`marketer-ch-${idx}`}
+                    value={item.copy}
+                    copiedKey={copiedKey}
+                    onCopy={onCopyText}
+                    accentHover="hover:border-orange-400/50 hover:bg-orange-500/20"
+                  />
+                </div>
+                <p className="whitespace-pre-wrap text-[11px] leading-relaxed text-white/82">
+                  {item.copy}
+                </p>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {(campaign.postingSchedule || campaign.nextSteps) && (
+          <div className="space-y-1.5 px-3 py-2.5">
+            {campaign.postingSchedule && (
+              <div>
+                <div className="font-mono text-[8px] font-semibold tracking-[0.14em] text-orange-300/85 uppercase">
+                  Posting Schedule
+                </div>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-white/78">
+                  {campaign.postingSchedule}
+                </p>
+              </div>
+            )}
+            {campaign.nextSteps && (
+              <div>
+                <div className="font-mono text-[8px] font-semibold tracking-[0.14em] text-orange-300/85 uppercase">
+                  Next Steps
+                </div>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-white/78">
+                  {campaign.nextSteps}
+                </p>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/* -------------------------------------------------------------------------- */
+/*                                  08 SALES                                  */
+/* -------------------------------------------------------------------------- */
+
+interface SalesOutreachCardProps {
+  outreach: SalesOutreach
+  copiedKey: string | null
+  onCopyText: (text: string, key: string) => void
+}
+
+export const SalesOutreachCard: React.FC<SalesOutreachCardProps> = ({
+  outreach,
+  copiedKey,
+  onCopyText,
+}) => {
+  const fullMessage = `Subject: ${outreach.subject}\n\n${outreach.body}`.trim()
+  const fullText = formatSalesOutreachText(outreach)
+
+  return (
+    <div className="overflow-hidden rounded-2xl rounded-bl-sm border border-lime-400/30 bg-[#071003]/95 shadow-[0_0_24px_rgba(132,204,22,0.08)]">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-lime-400/20 bg-lime-500/[0.1] px-3 py-2">
+        <div className="flex items-center gap-1.5">
+          <Mail className="h-3.5 w-3.5 text-lime-300" />
+          <span className="font-mono text-[9px] font-semibold tracking-[0.16em] text-lime-200 uppercase">
+            Sales Outreach
+          </span>
+        </div>
+        <MiniCopyBtn
+          label="Copy All"
+          copyKey="sales-all"
+          value={fullText}
+          copiedKey={copiedKey}
+          onCopy={onCopyText}
+          accentHover="hover:border-lime-400/50 hover:bg-lime-500/20"
+        />
+      </div>
+
+      <div className="divide-y divide-lime-400/12">
+        <div className="px-3 py-2.5">
+          <div className="mb-1 font-mono text-[8px] font-semibold tracking-[0.14em] text-lime-300/85 uppercase">
+            Target / Angle
+          </div>
+          <p className="text-[11.5px] leading-relaxed text-lime-50/95">{outreach.targetAngle}</p>
+        </div>
+
+        <div className="px-3 py-2.5">
+          <div className="mb-1.5 flex items-center justify-between gap-2">
+            <span className="font-mono text-[8px] font-semibold tracking-[0.14em] text-lime-300/85 uppercase">
+              Outreach Message
+            </span>
+            <MiniCopyBtn
+              label="Copy"
+              copyKey="sales-msg"
+              value={fullMessage}
+              copiedKey={copiedKey}
+              onCopy={onCopyText}
+              accentHover="hover:border-lime-400/50 hover:bg-lime-500/20"
+            />
+          </div>
+          <div className="rounded-lg border border-lime-400/18 bg-black/45 px-2.5 py-2">
+            <div className="border-b border-white/10 pb-1.5 text-[11px] font-semibold text-lime-100">
+              <span className="mr-1 font-mono text-[8.5px] text-white/45 uppercase">Subject:</span>
+              {outreach.subject}
+            </div>
+            <p className="mt-1.5 whitespace-pre-wrap text-[11.5px] leading-relaxed text-white/85">
+              {outreach.body}
+            </p>
+          </div>
+        </div>
+
+        {outreach.followUps.length > 0 && (
+          <div className="px-3 py-2.5">
+            <div className="mb-1.5 font-mono text-[8px] font-semibold tracking-[0.14em] text-lime-300/85 uppercase">
+              Follow-Up Sequence
+            </div>
+            <ol className="space-y-1.5">
+              {outreach.followUps.map((f, idx) => (
+                <li
+                  key={`${f.step}-${idx}`}
+                  className="rounded-lg border border-lime-400/15 bg-black/35 px-2.5 py-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-[9px] font-semibold text-lime-200">
+                      {f.step}
+                      {f.timing ? ` · ${f.timing}` : ''}
+                    </span>
+                    <MiniCopyBtn
+                      copyKey={`sales-fu-${idx}`}
+                      value={f.message}
+                      copiedKey={copiedKey}
+                      onCopy={onCopyText}
+                      accentHover="hover:border-lime-400/50 hover:bg-lime-500/20"
+                    />
+                  </div>
+                  <p className="mt-0.5 whitespace-pre-wrap text-[11px] leading-relaxed text-white/78">
+                    {f.message}
+                  </p>
+                </li>
+              ))}
+            </ol>
+          </div>
+        )}
+
+        {outreach.objectionTip && (
+          <div className="bg-lime-500/[0.04] px-3 py-2.5">
+            <div className="mb-1 font-mono text-[8px] font-semibold tracking-[0.14em] text-lime-300/85 uppercase">
+              Objection Tip
+            </div>
+            <p className="text-[11px] leading-relaxed text-white/80">{outreach.objectionTip}</p>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+

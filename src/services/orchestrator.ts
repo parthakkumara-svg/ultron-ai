@@ -25,7 +25,7 @@ const RESEARCHER_PATTERN =
   /\b(?:latest|news|headlines?|trending|price|rate|cost|kitna|kitne|current|currently|score|live\s+(?:score|news|update|match)|winner|who\s+won|who\s+is|what\s+happened|when\s+is|when\s+did|where\s+is|capital\s+of|released?|release\s+date|launch(?:ed|\s+date)?|weather|mausam|temperature|forecast|kya\s+chal\s+raha|search\s+karo|search\s+kar\s*do|search|dhundho|dhoondo|look\s*up|lookup|web\s+search|find\s+out|aaj\s+(?:ki|ke|ka)\s+(?:news|khabar|weather|mausam|score|price|rate|gold|match|update|latest))\b|ताज़ा|ताजा|खबर|न्यूज़|न्यूज|कीमत|भाव|ट्रेंडिंग|क्या\s+चल\s+रहा|स्कोर|मौसम/iu
 
 const TRADER_PATTERN =
-  /\b(?:trading\s+(?:strategy|plan|setup)|chart\s+analysis|technical\s+analysis|fundamental\s+analysis|rsi|macd|moving\s+average|candlestick|support\s+and\s+resistance|stop\s*loss|risk\s*reward|portfolio|swing\s+trade|intraday|options\s+chain|futures|breakout|bearish|bullish|nifty\s+analysis|bank\s*nifty|sensex\s+analysis|crypto\s+analysis|invest(?:ment|ing)\s+strategy|dividend|p\/e\s+ratio)\b|ट्रेडिंग|पोर्टफोलियो|चार्ट/iu
+  /\b(?:trading(?:\s+(?:strategy|plan|setup))?|chart\s+analysis|technical\s+analysis|fundamental\s+analysis|rsi|macd|moving\s+average|candlestick|support\s+and\s+resistance|stop\s*loss|risk[\s/]*reward|portfolio|swing\s+trade|intraday|options\s+chain|futures|breakout|bearish|bullish|nifty(?:\s*(?:50|analysis))?|bank\s*nifty|sensex|bitcoin|btc|eth|ethereum|crypto(?:currency)?|market\s+(?:kaisa|analysis|trend|trends|outlook|update)|price\s+trends?|share\s+(?:market|price|prices|bazaar|bazar|trading|analysis|chart|trend|trends|buy|sell|hold|target|portfolio|investment|kaisa)|(?:stocks?|shares?)\s+(?:analysis|market|price|prices|trend|trends|pick|picks|buy|sell|hold|to\s+buy|kaisa)|(?:buy|sell|hold|analy[sz]e)\s+[a-z0-9.&-]+\s+(?:share|stock)|(?:reliance|tcs|infosys|infy|hdfc|icici|sbi|tata|adani|zomato|wipro|nvda|nvidia|aapl|apple|tsla|tesla)\s+(?:share|stock|price|trend)|invest(?:ment|ing)\s+strategy|dividend|p\/e\s+ratio)\b|ट्रेडिंग|पोर्टफोलियो|चार्ट|निफ्टी|सेंसेक्स|बिटकॉइन|क्रिप्टो|शेयर\s*(?:मार्केट|बाज़ार|बाजार|प्राइस)?|मार्केट\s*कैसा/iu
 
 const ARCHITECT_PATTERN =
   /\b(?:architect(?:ure)?|system\s+design|blueprint|roadmap|project\s+plan|database\s+schema|schema\s+design|tech\s+stack|folder\s+structure|scaling\s+plan|sprint\s+plan|milestone|design\s+doc|high[\s-]level\s+design|goal\s+breakdown|break\s+down\s+(?:this|my|the)?\s*(?:goal|project|plan|task)|step[\s-]by[\s-]step\s+(?:plan|roadmap|breakdown|guide)|plan\s+(?:out|my|this|the|a)\s+(?:app|project|system|feature|goal|launch))\b|आर्किटेक्चर|रोडमैप|ब्लूप्रिंट|प्लान\s+बनाओ/iu
@@ -34,10 +34,13 @@ const BUILDER_PATTERN =
   /\b(?:debug|error|exception|traceback|stack\s*trace|bug|fix\s+(?:this|the|my)?\s*code|compile|syntax|refactor|implement|write\s+(?:a\s+)?(?:function|component|script|api|code|test|sql|query)|build\s+(?:a\s+)?(?:component|feature|endpoint|app|page|hook|script)|create\s+(?:a\s+)?(?:function|component|script|api|hook)|algorithm|complexity|big\s*o|react|typescript|javascript|python|rust|golang|java|c\+\+|sql|database|supabase|api|rest|graphql|docker|git|vercel|code\s+(?:batao|likho|explain)|kaise\s+(?:kaam|hota|kare|banta)|kya\s+hota\s+hai|samjhao|explain|difference\s+between|compare|vs\b|how\s+(?:does|do|to|can)|why\s+(?:does|is|did|are)|llm|transformer|neural|quantum|physics|math)\b|समझाओ|कैसे\s+काम|कोड|बग|एरर/iu
 
 const MARKETER_PATTERN =
-  /\b(?:marketing|campaign|ad\s+copy|ads?\s+strategy|funnel|landing\s+page\s+copy|seo\s+(?:strategy|plan|audit)|growth\s+hack|brand\s+positioning|target\s+audience|gtm|go[\s-]to[\s-]market|newsletter\s+strategy|conversion\s+rate|social\s+media\s+strategy|influencer\s+campaign)\b|मार्केटिंग|कैंपेन|ग्रोथ/iu
+  /\b(?:marketing(?:\s+strategy)?|campaigns?|instagram\s+captions?|insta\s+captions?|reel\s+hooks?|social\s+media\s+(?:caption|captions|strategy|calendar)|posting\s+calendar|content\s+calendar|ad\s+copy|ad\s+hooks?|ads?\s+strategy|funnel|landing\s+page\s+copy|seo\s+(?:strategy|plan|audit)|growth\s+(?:hack|plan|strategy)|brand\s+positioning|target\s+audience|gtm|go[\s-]to[\s-]market|newsletter\s+strategy|conversion\s+rate|influencer\s+campaign)\b|मार्केटिंग|कैंपेन|ग्रोथ\s*प्लान|ग्रोथ|कैप्शन|ऐड\s*कॉपी|रील\s*हुक/iu
+
+const MARKETER_OVER_CREATOR_PATTERN =
+  /\b(?:instagram\s+captions?|insta\s+captions?|reel\s+hooks?|social\s+media\s+caption|posting\s+calendar|content\s+calendar|ad\s+copy|ad\s+hooks?|marketing\s+(?:strategy|campaign)|growth\s+plan)\b|कैप्शन|ऐड\s*कॉपी|ग्रोथ\s*प्लान|रील\s*हुक/iu
 
 const SALES_PATTERN =
-  /\b(?:cold\s+email|cold\s+dm|sales\s+pitch|pitch\s+deck|lead\s+gen(?:eration)?|outreach|prospect(?:ing)?|follow[\s-]up\s+(?:email|message|dm)|objection\s+handl|pricing\s+proposal|client\s+proposal|close\s+(?:the\s+)?deal|discovery\s+call|crm\s+note|b2b\s+sales)\b|सेल्स|पिच|आउटरीच|लीड्स/iu
+  /\b(?:cold\s+emails?|cold\s+dm|sales\s+pitch(?:es)?|pitch\s+deck|lead\s+list|lead\s+gen(?:eration)?|outreach|prospect(?:ing)?|follow[\s-]up\s+(?:email|message|dm|sequence|script)|objection\s+handl(?:e|ing|er)|pricing\s+proposal|client\s+proposal|client\s+pitch|close\s+(?:the\s+)?deal|discovery\s+call|crm\s+note|b2b\s+sales)\b|सेल्स|पिच|आउटरीच|लीड\s*लिस्ट|लीड्स|फॉलो[\s-]?अप\s*(?:मैसेज|ईमेल)|क्लाइंट\s*पिच/iu
 
 const CRITIC_PATTERN =
   /\b(?:critique|review|(?<!\bseo\s)audit|roast\s+(?:this|my)|find\s+(?:flaws|bugs|issues|gaps)|pros\s+and\s+cons|weaknesses|sanity\s+check|(?<!\b(?:gold|silver|usd|inr|dollar|rupee|petrol|diesel|fuel|interest|exchange|conversion|click|bounce|heart|frame|refresh|tax|inflation|market|flat|hourly|daily|burn|run|success|growth|adoption|churn|open|response|error|bit|sample|shipping|mortgage|birth|death|unemployment)\s)rate(?!\s+(?:limit|limits|limiting|of\s+(?:interest|inflation|return|exchange)|card|per\b))|score|evaluate|feedback|error[\s-]?check(?:ing)?|check\s+(?:my|this)\s+(?:idea|draft|code|essay|plan|prompt|email|script|reply|resume|copy|pitch)|(?:idea|draft|code|essay|plan|prompt|script|reply|resume|copy|pitch)\s+check\s+karo|improve\s+(?:my|this)\s+(?:idea|draft|code|essay|copy|writing|reply|script|resume|pitch)|improve\s+karo|galti(?:ya|yan|yaan)?\s+(?:nikalo|batao|dhundho|check)|kami(?:ya|yan|yaan)?\s+(?:nikalo|batao)|quality\s+check|is\s+there\s+any\s+(?:mistake|bug|issue|error)\s+in)\b|रिव्यू|कमियाँ|फीडबैक|गलती\s*(?:निकालो|बताओ|चेक)|स्कोर\s*(?:करो|दो)|इम्प्रूव\s*करो/iu
@@ -70,14 +73,19 @@ export function classifyAgentRole(rawInput: string, hasLocalOperatorMatch = fals
   const isPureCritiqueRequest =
     CRITIC_STRONG_PATTERN.test(text) &&
     !/\b(?:banao|likho|generate|create|write\s+(?:a\s+)?(?:new\s+)?(?:video|short|reel|youtube))\b/iu.test(text)
+  const isMarketerSpecific =
+    MARKETER_OVER_CREATOR_PATTERN.test(text) &&
+    !/\b(?:youtube|yt|you\s+tube)\s+(?:idea|title|script|description|tag|video|short)\b/iu.test(text)
 
   // 1. CREATOR priority (Phase 2 YouTube Creator Studio) unless explicitly opening/playing YouTube,
-  //    or when the prompt is a coding hook/script (BUILDER) or pure critique/review (CRITIC).
+  //    or when the prompt is a coding hook/script (BUILDER), pure critique/review (CRITIC),
+  //    or marketer caption/reel-hook/campaign prompt (MARKETER).
   if (
     isCreatorContentPrompt(text) &&
     !hasExplicitOpenYouTubeIntent(text) &&
     !isCodingHookOrScript &&
-    !isPureCritiqueRequest
+    !isPureCritiqueRequest &&
+    !isMarketerSpecific
   ) {
     return 'CREATOR'
   }
@@ -89,6 +97,17 @@ export function classifyAgentRole(rawInput: string, hasLocalOperatorMatch = fals
     !/\b(?:unread|inbox|check\s+(?:my\s+)?emails?|kal\s+ke|cal\s+ka|aaj\s+ka|open|kholo)\b/iu.test(text)
   ) {
     return 'SALES'
+  }
+  // 2b. MARKETER priority so "posting calendar / content calendar / growth plan" isn't hijacked as Google Calendar
+  if (
+    !hasLocalOperatorMatch &&
+    isMarketerSpecific &&
+    !isPureCritiqueRequest &&
+    !/\b(?:google\s+calendar|open|kholo|unread|inbox|gmail|schedule\s+(?:a\s+)?meeting|book\s+(?:a\s+)?meeting|add\s+(?:an?\s+)?event)\b/iu.test(
+      text,
+    )
+  ) {
+    return 'MARKETER'
   }
   // 3. MEMORY recall priority so "summarize previous chat / recall pending notes" routes to MEMORY
   if (
@@ -104,7 +123,7 @@ export function classifyAgentRole(rawInput: string, hasLocalOperatorMatch = fals
   // 5. Blueprint safety queries
   if (GUARDIAN_QUERY_PATTERN.test(text)) return 'GUARDIAN'
 
-  // 6. Batch 1 specialist agents take priority over RESEARCHER and GENERAL unless the user
+  // 6. Batch 1 & Batch 2 specialist agents take priority over RESEARCHER and GENERAL unless the user
   //    explicitly requests web search / latest news / google / live match score.
   const isExplicitWebSearch = EXPLICIT_WEB_SEARCH_PATTERN.test(text)
   if (!isExplicitWebSearch) {

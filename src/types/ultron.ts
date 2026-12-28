@@ -178,6 +178,44 @@ export interface EvolverUpgrade {
   spokenSummary?: string
 }
 
+export interface TraderBrief {
+  marketSummary: string
+  bias: 'BULLISH' | 'BEARISH' | 'NEUTRAL'
+  keyLevels: string[]
+  riskNote: string
+  disclaimer: string
+  spokenSummary?: string
+}
+
+export interface MarketerChannelCopy {
+  channel: string
+  copy: string
+}
+
+export interface MarketerCampaign {
+  campaignGoal: string
+  hook: string
+  channelCopies: MarketerChannelCopy[]
+  postingSchedule: string
+  nextSteps: string
+  spokenSummary?: string
+}
+
+export interface SalesFollowUp {
+  step: string
+  timing: string
+  message: string
+}
+
+export interface SalesOutreach {
+  targetAngle: string
+  subject: string
+  body: string
+  followUps: SalesFollowUp[]
+  objectionTip: string
+  spokenSummary?: string
+}
+
 export interface ActionResultData {
   kind:
     | 'calendar_events'
@@ -192,6 +230,9 @@ export interface ActionResultData {
     | 'builder_solution'
     | 'critic_review'
     | 'evolver_upgrade'
+    | 'trader_brief'
+    | 'marketer_campaign'
+    | 'sales_outreach'
   events?: GoogleCalendarEventItem[]
   createdEvent?: GoogleCalendarEventItem
   channel?: YouTubeChannelStats
@@ -204,6 +245,9 @@ export interface ActionResultData {
   builderSolution?: BuilderSolution
   criticReview?: CriticReview
   evolverUpgrade?: EvolverUpgrade
+  traderBrief?: TraderBrief
+  marketerCampaign?: MarketerCampaign
+  salesOutreach?: SalesOutreach
 }
 
 export type BrowserTarget = 'chrome' | 'edge' | 'firefox' | 'brave'

@@ -14,6 +14,7 @@ import {
   Mail,
   Mic,
   PlaySquare,
+  Plug,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
@@ -25,6 +26,7 @@ import {
 } from 'lucide-react'
 import { AgentBrainsSettings } from './AgentBrainsSettings'
 import { AgentSkillsPanel } from './AgentSkillsPanel'
+import { LocalBridgePanel } from './LocalBridgePanel'
 import { LANGUAGE_LABELS } from '../constants/defaults'
 import type { WakeStatus } from '../hooks/useUltronEngine'
 import type { VoiceLockLastMatch, VoiceLockStatus } from '../services/voiceLock'
@@ -69,6 +71,7 @@ type SettingsTabId =
   | 'api-keys'
   | 'voice-speech'
   | 'google-workspace'
+  | 'local-bridge'
   | 'voiceprint-lock'
   | 'agent-brains'
   | 'agent-skills'
@@ -116,6 +119,14 @@ const NAV_GROUPS: Array<{ label: string; items: NavItem[] }> = [
         title: 'Google Workspace',
         description: 'OAuth 2.0 access for Google Calendar, YouTube Data API v3, and Gmail read-only.',
         icon: Calendar,
+      },
+      {
+        id: 'local-bridge',
+        label: 'Local Bridge',
+        category: 'INTEGRATIONS',
+        title: 'Local Python Bridge',
+        description: 'Connect to your standalone FastAPI + FFmpeg backend running on localhost.',
+        icon: Plug,
       },
     ],
   },
@@ -923,6 +934,11 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     </p>
                   )}
                 </div>
+              )}
+
+              {/* INTEGRATIONS → Local Bridge */}
+              {activeTab === 'local-bridge' && (
+                <LocalBridgePanel settings={settings} onUpdate={onUpdate} />
               )}
 
               {/* SECURITY → Voiceprint Lock */}

@@ -140,6 +140,10 @@ export function loadSettings(): UltronSettings {
       groqApiKey: typeof parsed.groqApiKey === 'string' ? parsed.groqApiKey : '',
       googleClientId:
         typeof parsed.googleClientId === 'string' ? parsed.googleClientId : '',
+      localBridgeUrl:
+        typeof parsed.localBridgeUrl === 'string' && /^https?:\/\//i.test(parsed.localBridgeUrl.trim())
+          ? parsed.localBridgeUrl.trim().replace(/\/+$/, '')
+          : DEFAULT_SETTINGS.localBridgeUrl,
       systemPrompt:
         typeof parsed.systemPrompt === 'string' && parsed.systemPrompt.trim().length > 0
           ? parsed.systemPrompt.replace(

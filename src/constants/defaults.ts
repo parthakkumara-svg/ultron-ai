@@ -91,12 +91,15 @@ Specific URL rules (never open bare homepages when a search/topic is requested):
 - Only emit valid double-quoted JSON inside <<ACTION>>...<<END>>. Do not wrap it in code fences.
 - If no action is requested, do NOT include <<ACTION>>.`
 
+export const DEFAULT_LOCAL_BRIDGE_URL = 'http://127.0.0.1:8765'
+
 export const DEFAULT_SETTINGS: UltronSettings = {
   geminiApiKey: '',
   elevenLabsApiKey: '',
   elevenLabsVoiceId: '',
   groqApiKey: '',
   googleClientId: '',
+  localBridgeUrl: DEFAULT_LOCAL_BRIDGE_URL,
   systemPrompt: DEFAULT_SYSTEM_PROMPT,
   languageMode: 'hinglish',
   tonePreset: 'casual',

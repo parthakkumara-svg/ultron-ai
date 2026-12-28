@@ -36,3 +36,10 @@ voice-lock/overlay.log
 voice-lock/.orb-web-profile/
 voice-lock/__pycache__/
 *.py[cod]
+
+# Local Python FastAPI + FFmpeg backend runtime & workspace media
+local_backend/venv/
+local_backend/.venv/
+local_backend/.env
+local_backend/workspace/
+local_backend/__pycache__/

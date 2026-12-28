@@ -56,6 +56,7 @@ export interface UltronSettings {
   elevenLabsVoiceId: string
   groqApiKey: string
   googleClientId: string
+  localBridgeUrl: string
   systemPrompt: string
   languageMode: LanguageMode
   tonePreset: TonePreset

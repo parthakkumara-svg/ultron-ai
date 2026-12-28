@@ -329,6 +329,14 @@ async function callAnthropicVault(
   }
 }
 
+function shouldUseProxyForOpenAIEntry(entry: ApiKeyVaultEntry, endpoint: string): boolean {
+  if (!/^https:\/\//i.test(endpoint)) return false
+  if (entry.provider === 'custom') return true
+  const defaultBase = VAULT_PROVIDER_MAP[entry.provider].defaultBaseUrl.trim().replace(/\/+$/, '')
+  const customBase = (entry.baseUrl ?? '').trim().replace(/\/+$/, '')
+  return Boolean(customBase && defaultBase && customBase.toLowerCase() !== defaultBase.toLowerCase())
+}
+
 async function callOpenAICompatibleVault(
   entry: ApiKeyVaultEntry,
   model: string,
@@ -347,29 +355,49 @@ async function callOpenAICompatibleVault(
     })
   }
 
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    Authorization: `Bearer ${entry.apiKey.trim()}`,
+  const payload = {
+    model,
+    messages: buildChatMessages(systemInstruction, history, userPrompt),
+    temperature: buildRoleTemperature(role),
+    max_tokens: buildMaxTokens(role),
   }
-  if (entry.provider === 'openrouter') {
-    headers['HTTP-Referer'] =
-      typeof window !== 'undefined' && window.location?.origin
-        ? window.location.origin
-        : 'https://ultron-ai-six-sigma.vercel.app'
-    headers['X-Title'] = 'ULTRON AI Assistant'
+
+  const useProxy = shouldUseProxyForOpenAIEntry(entry, endpoint)
+  let requestUrl = endpoint
+  let headers: Record<string, string>
+  let requestBody: string
+
+  if (useProxy) {
+    requestUrl = '/api/proxy'
+    headers = {
+      'Content-Type': 'application/json',
+    }
+    requestBody = JSON.stringify({
+      targetUrl: endpoint,
+      apiKey: entry.apiKey.trim(),
+      payload,
+    })
+  } else {
+    headers = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${entry.apiKey.trim()}`,
+    }
+    if (entry.provider === 'openrouter') {
+      headers['HTTP-Referer'] =
+        typeof window !== 'undefined' && window.location?.origin
+          ? window.location.origin
+          : 'https://ultron-ai-six-sigma.vercel.app'
+      headers['X-Title'] = 'ULTRON AI Assistant'
+    }
+    requestBody = JSON.stringify(payload)
   }
 
   const res = await fetchJsonWithTimeout(
-    endpoint,
+    requestUrl,
     {
       method: 'POST',
       headers,
-      body: JSON.stringify({
-        model,
-        messages: buildChatMessages(systemInstruction, history, userPrompt),
-        temperature: buildRoleTemperature(role),
-        max_tokens: buildMaxTokens(role),
-      }),
+      body: requestBody,
     },
     timeoutMs,
     signal,

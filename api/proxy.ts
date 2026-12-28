@@ -1,0 +1,201 @@
+import type { IncomingMessage, ServerResponse } from 'node:http'
+
+interface ApiRequest extends IncomingMessage {
+  body?: unknown
+}
+
+interface ProxyRequestBody {
+  targetUrl?: unknown
+  apiKey?: unknown
+  payload?: unknown
+}
+
+const MAX_BODY_BYTES = 2 * 1024 * 1024 // 2 MiB
+const UPSTREAM_TIMEOUT_MS = 25_000
+
+function setCorsHeaders(res: ServerResponse): void {
+  res.setHeader('Access-Control-Allow-Origin', '*')
+  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS')
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
+  res.setHeader('Cache-Control', 'no-store')
+  res.setHeader('Content-Type', 'application/json; charset=utf-8')
+}
+
+function sendJson(res: ServerResponse, statusCode: number, body: unknown): void {
+  res.statusCode = statusCode
+  res.end(JSON.stringify(body))
+}
+
+function isBlockedHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase()
+  return (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host === '[::1]' ||
+    host === '169.254.169.254' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^172\.(?:1[6-9]|2\d|3[01])\./.test(host) ||
+    /^\[(?:fc|fd|fe80:|::ffff:127\.|::ffff:10\.|::ffff:192\.168\.|::ffff:172\.(?:1[6-9]|2\d|3[01])\.)/i.test(host)
+  )
+}
+
+/**
+ * Validates that targetUrl uses HTTPS (non-private host) and ensures it targets `/chat/completions`.
+ */
+export function normalizeProxyTargetUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed || !/^https:\/\//i.test(trimmed)) return null
+
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return null
+  }
+
+  if (parsed.protocol !== 'https:' || !parsed.hostname) return null
+  if (parsed.username || parsed.password) return null
+  if (isBlockedHostname(parsed.hostname)) return null
+
+  const cleanPath = parsed.pathname.replace(/\/+$/, '')
+  parsed.pathname = /\/chat\/completions$/i.test(cleanPath)
+    ? cleanPath
+    : `${cleanPath}/chat/completions`
+  parsed.hash = ''
+
+  const normalized = parsed.toString()
+  return normalized.startsWith('https://') ? normalized : null
+}
+
+function readRawBody(req: ApiRequest): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = []
+    let totalBytes = 0
+
+    req.on('data', (chunk: Buffer | string) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+      totalBytes += buf.byteLength
+      if (totalBytes > MAX_BODY_BYTES) {
+        reject(new Error('PAYLOAD_TOO_LARGE'))
+        req.destroy()
+        return
+      }
+      chunks.push(buf)
+    })
+
+    req.on('end', () => {
+      resolve(Buffer.concat(chunks).toString('utf8'))
+    })
+
+    req.on('error', (err) => {
+      reject(err)
+    })
+  })
+}
+
+async function parseRequestBody(req: ApiRequest): Promise<ProxyRequestBody | null> {
+  if (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) {
+    return req.body as ProxyRequestBody
+  }
+  const raw = typeof req.body === 'string' ? req.body : await readRawBody(req)
+  if (!raw.trim()) return null
+  const parsed = JSON.parse(raw) as unknown
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+  return parsed as ProxyRequestBody
+}
+
+export default async function handler(req: ApiRequest, res: ServerResponse): Promise<void> {
+  setCorsHeaders(res)
+
+  if (req.method === 'OPTIONS') {
+    res.statusCode = 204
+    res.end()
+    return
+  }
+
+  if (req.method !== 'POST') {
+    sendJson(res, 405, { error: { message: 'Method not allowed. Use POST.' } })
+    return
+  }
+
+  let body: ProxyRequestBody | null
+  try {
+    body = await parseRequestBody(req)
+  } catch (err) {
+    if (err instanceof Error && err.message === 'PAYLOAD_TOO_LARGE') {
+      sendJson(res, 413, { error: { message: 'Request body too large.' } })
+      return
+    }
+    sendJson(res, 400, { error: { message: 'Invalid JSON request body.' } })
+    return
+  }
+
+  if (!body) {
+    sendJson(res, 400, { error: { message: 'Missing JSON request body.' } })
+    return
+  }
+
+  const targetUrl = normalizeProxyTargetUrl(body.targetUrl)
+  if (!targetUrl) {
+    sendJson(res, 400, {
+      error: {
+        message: 'Invalid targetUrl. Must be a public https:// OpenAI-compatible base or /chat/completions URL.',
+      },
+    })
+    return
+  }
+
+  const apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : ''
+  if (!apiKey) {
+    sendJson(res, 400, { error: { message: 'Missing apiKey.' } })
+    return
+  }
+
+  if (!body.payload || typeof body.payload !== 'object' || Array.isArray(body.payload)) {
+    sendJson(res, 400, { error: { message: 'Missing or invalid payload object.' } })
+    return
+  }
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS)
+
+  try {
+    const upstream = await fetch(targetUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body.payload),
+      signal: controller.signal,
+    })
+
+    const upstreamText = await upstream.text()
+    try {
+      const upstreamJson = JSON.parse(upstreamText) as unknown
+      sendJson(res, upstream.status, upstreamJson)
+    } catch {
+      const snippet = upstreamText.replace(/\s+/g, ' ').trim().slice(0, 240)
+      sendJson(res, upstream.status, {
+        error: { message: snippet || `Upstream returned HTTP ${upstream.status}` },
+      })
+    }
+  } catch (err) {
+    if (controller.signal.aborted) {
+      sendJson(res, 504, { error: { message: 'Upstream endpoint timed out.' } })
+      return
+    }
+    const errName = err instanceof Error ? err.name : 'FetchError'
+    sendJson(res, 502, {
+      error: { message: `Failed to reach upstream endpoint (${errName}).` },
+    })
+  } finally {
+    clearTimeout(timer)
+  }
+}

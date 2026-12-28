@@ -51,9 +51,45 @@ export interface LocalCaptionsResult {
   download_url: string
 }
 
+export interface LocalRemoveSilenceOptions {
+  noise?: string
+  minSilence?: number
+  pad?: number
+}
+
+export interface LocalRemoveSilenceResult {
+  ok: boolean
+  noise: string
+  min_silence: number
+  pad: number
+  original_duration: number
+  output_duration: number
+  removed_seconds: number
+  silence_regions_found: number
+  segments_kept: number
+  filename: string
+  output_path: string
+  download_url: string
+}
+
+export interface LocalWhisperCaptionsResult {
+  ok: boolean
+  model: string
+  language: string | null
+  duration: number
+  cues_count: number
+  srt_text: string
+  filename: string
+  output_path: string
+  download_url: string
+}
+
+export type LocalVideoInput = File | string
+
 const BRIDGE_HEALTH_TIMEOUT_MS = 2500
 const BRIDGE_INFO_TIMEOUT_MS = 60_000
 const BRIDGE_RENDER_TIMEOUT_MS = 240_000
+const BRIDGE_WHISPER_TIMEOUT_MS = 300_000
 
 export function normalizeBridgeUrl(raw?: string): string {
   const cleaned = (raw ?? '').trim().replace(/\/+$/, '')
@@ -246,9 +282,24 @@ export async function checkLocalBridgeHealth(
   }
 }
 
-export async function getVideoInfo(rawUrl: string, file: File): Promise<LocalVideoInfo> {
+function appendVideoInput(form: FormData, source: LocalVideoInput): void {
+  if (typeof source === 'string') {
+    const trimmed = source.trim()
+    if (!trimmed) {
+      throw new Error('Select a valid local video file or workspace path.')
+    }
+    form.append('path', trimmed)
+    return
+  }
+  form.append('file', source)
+}
+
+export async function getVideoInfo(
+  rawUrl: string,
+  source: LocalVideoInput,
+): Promise<LocalVideoInfo> {
   const form = new FormData()
-  form.append('file', file)
+  appendVideoInput(form, source)
   return postBridgeForm<LocalVideoInfo>(
     rawUrl,
     '/tools/ffmpeg/info',
@@ -259,7 +310,7 @@ export async function getVideoInfo(rawUrl: string, file: File): Promise<LocalVid
 
 export async function trimVideo(
   rawUrl: string,
-  file: File,
+  source: LocalVideoInput,
   start: number,
   end: number,
 ): Promise<LocalTrimResult> {
@@ -267,7 +318,7 @@ export async function trimVideo(
     throw new Error('Enter a valid trim range (start >= 0 and end > start).')
   }
   const form = new FormData()
-  form.append('file', file)
+  appendVideoInput(form, source)
   form.append('start', String(start))
   form.append('end', String(end))
   const result = await postBridgeForm<LocalTrimResult>(
@@ -284,7 +335,7 @@ export async function trimVideo(
 
 export async function burnCaptions(
   rawUrl: string,
-  file: File,
+  source: LocalVideoInput,
   options: {
     cues?: LocalCaptionCue[]
     srtText?: string
@@ -292,7 +343,7 @@ export async function burnCaptions(
   },
 ): Promise<LocalCaptionsResult> {
   const form = new FormData()
-  form.append('file', file)
+  appendVideoInput(form, source)
 
   if (options.srtFile) {
     form.append('srt_file', options.srtFile)
@@ -319,6 +370,69 @@ export async function burnCaptions(
     '/tools/ffmpeg/captions',
     form,
     BRIDGE_RENDER_TIMEOUT_MS,
+  )
+  return {
+    ...result,
+    download_url: resolveBridgeDownloadUrl(rawUrl, result.download_url),
+  }
+}
+
+export async function removeSilence(
+  rawUrl: string,
+  source: LocalVideoInput,
+  opts: LocalRemoveSilenceOptions = {},
+): Promise<LocalRemoveSilenceResult> {
+  const noise = (opts.noise ?? '-35dB').trim() || '-35dB'
+  const minSilence = opts.minSilence ?? 0.5
+  const pad = opts.pad ?? 0.1
+
+  if (!/^-?\d+(?:\.\d+)?dB$/.test(noise)) {
+    throw new Error("Noise threshold must be in decibels, e.g. '-35dB'.")
+  }
+  if (!Number.isFinite(minSilence) || minSilence <= 0) {
+    throw new Error('Min silence duration must be greater than 0 seconds.')
+  }
+  if (!Number.isFinite(pad) || pad < 0) {
+    throw new Error('Pad duration must be 0 or greater.')
+  }
+
+  const form = new FormData()
+  appendVideoInput(form, source)
+  form.append('noise', noise)
+  form.append('min_silence', String(minSilence))
+  form.append('pad', String(pad))
+
+  const result = await postBridgeForm<LocalRemoveSilenceResult>(
+    rawUrl,
+    '/tools/ffmpeg/remove-silence',
+    form,
+    BRIDGE_RENDER_TIMEOUT_MS,
+  )
+  return {
+    ...result,
+    download_url: resolveBridgeDownloadUrl(rawUrl, result.download_url),
+  }
+}
+
+export async function generateWhisperCaptions(
+  rawUrl: string,
+  source: LocalVideoInput,
+  opts: { language?: string; modelSize?: string } = {},
+): Promise<LocalWhisperCaptionsResult> {
+  const form = new FormData()
+  appendVideoInput(form, source)
+  if (opts.language?.trim()) {
+    form.append('language', opts.language.trim())
+  }
+  if (opts.modelSize?.trim()) {
+    form.append('model_size', opts.modelSize.trim())
+  }
+
+  const result = await postBridgeForm<LocalWhisperCaptionsResult>(
+    rawUrl,
+    '/tools/whisper/captions',
+    form,
+    BRIDGE_WHISPER_TIMEOUT_MS,
   )
   return {
     ...result,

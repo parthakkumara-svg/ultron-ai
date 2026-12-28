@@ -1,9 +1,13 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import {
   AlertCircle,
+  ArrowUpRight,
+  AudioLines,
+  Check,
   Download,
   Film,
   Loader2,
+  Mic,
   Plus,
   RefreshCw,
   Scissors,
@@ -17,15 +21,19 @@ import {
 import {
   burnCaptions,
   checkLocalBridgeHealth,
+  generateWhisperCaptions,
   getVideoInfo,
   normalizeBridgeUrl,
+  removeSilence,
   storyboardToCaptionCues,
   trimVideo,
   type LocalBridgeHealthResult,
   type LocalCaptionCue,
   type LocalCaptionsResult,
+  type LocalRemoveSilenceResult,
   type LocalTrimResult,
   type LocalVideoInfo,
+  type LocalWhisperCaptionsResult,
 } from '../services/localBridge'
 import type { CreatorDraft } from '../types/ultron'
 
@@ -78,6 +86,7 @@ const LocalFfmpegModalInner: React.FC<LocalFfmpegModalInnerProps> = ({
   const [health, setHealth] = useState<LocalBridgeHealthResult | null>(null)
 
   const [videoFile, setVideoFile] = useState<File | null>(null)
+  const [useCutAsActive, setUseCutAsActive] = useState(false)
   const [inspecting, setInspecting] = useState(false)
   const [videoInfo, setVideoInfo] = useState<LocalVideoInfo | null>(null)
 
@@ -94,8 +103,19 @@ const LocalFfmpegModalInner: React.FC<LocalFfmpegModalInnerProps> = ({
   const [burning, setBurning] = useState(false)
   const [captionsResult, setCaptionsResult] = useState<LocalCaptionsResult | null>(null)
 
+  const [silenceNoise, setSilenceNoise] = useState('-35dB')
+  const [minSilence, setMinSilence] = useState('0.5')
+  const [silencePad, setSilencePad] = useState('0.1')
+  const [removingSilence, setRemovingSilence] = useState(false)
+  const [silenceResult, setSilenceResult] = useState<LocalRemoveSilenceResult | null>(null)
+
+  const [generatingWhisper, setGeneratingWhisper] = useState(false)
+  const [whisperResult, setWhisperResult] = useState<LocalWhisperCaptionsResult | null>(null)
+  const [loadedSrtNotice, setLoadedSrtNotice] = useState(false)
+
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
 
+  const captionsSectionRef = useRef<HTMLElement | null>(null)
   const normalizedUrl = normalizeBridgeUrl(bridgeUrl)
 
   const runHealthCheck = async (targetUrl: string) => {
@@ -119,25 +139,38 @@ const LocalFfmpegModalInner: React.FC<LocalFfmpegModalInnerProps> = ({
 
   const isOffline = health !== null && !health.online
   const ffmpegMissing = health !== null && health.online && !health.ffmpeg.installed
+  const whisperReady = Boolean(health?.online && health.skills.includes('whisper'))
+
+  // Active video target: cut video path when user toggles "Use as Active Video", otherwise original File
+  const activeVideoInput =
+    useCutAsActive && silenceResult?.output_path ? silenceResult.output_path : videoFile
+  const activeVideoLabel =
+    useCutAsActive && silenceResult
+      ? `${silenceResult.filename} (silence cut)`
+      : videoFile?.name ?? ''
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0] ?? null
     setVideoFile(file)
+    setUseCutAsActive(false)
     setVideoInfo(null)
     setTrimResult(null)
     setCaptionsResult(null)
+    setSilenceResult(null)
+    setWhisperResult(null)
+    setLoadedSrtNotice(false)
     setErrorMsg(null)
   }
 
   const handleInspect = async () => {
-    if (!videoFile) {
+    if (!activeVideoInput) {
       setErrorMsg('Select a local video file first.')
       return
     }
     setInspecting(true)
     setErrorMsg(null)
     try {
-      const info = await getVideoInfo(normalizedUrl, videoFile)
+      const info = await getVideoInfo(normalizedUrl, activeVideoInput)
       setVideoInfo(info)
       if (info.duration && info.duration > 0) {
         setTrimStart('0')
@@ -151,7 +184,7 @@ const LocalFfmpegModalInner: React.FC<LocalFfmpegModalInnerProps> = ({
   }
 
   const handleTrim = async () => {
-    if (!videoFile) {
+    if (!activeVideoInput) {
       setErrorMsg('Select a local video file first.')
       return
     }
@@ -165,7 +198,7 @@ const LocalFfmpegModalInner: React.FC<LocalFfmpegModalInnerProps> = ({
     setErrorMsg(null)
     setTrimResult(null)
     try {
-      const res = await trimVideo(normalizedUrl, videoFile, start, end)
+      const res = await trimVideo(normalizedUrl, activeVideoInput, start, end)
       setTrimResult(res)
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to trim video.')
@@ -175,7 +208,7 @@ const LocalFfmpegModalInner: React.FC<LocalFfmpegModalInnerProps> = ({
   }
 
   const handleBurnCaptions = async () => {
-    if (!videoFile) {
+    if (!activeVideoInput) {
       setErrorMsg('Select a local video file first.')
       return
     }
@@ -185,7 +218,7 @@ const LocalFfmpegModalInner: React.FC<LocalFfmpegModalInnerProps> = ({
     try {
       const res = await burnCaptions(
         normalizedUrl,
-        videoFile,
+        activeVideoInput,
         captionMode === 'srt' ? { srtText } : { cues },
       )
       setCaptionsResult(res)
@@ -194,6 +227,71 @@ const LocalFfmpegModalInner: React.FC<LocalFfmpegModalInnerProps> = ({
     } finally {
       setBurning(false)
     }
+  }
+
+  const handleRemoveSilence = async () => {
+    if (!videoFile) {
+      setErrorMsg('Select a local video file first.')
+      return
+    }
+    const cleanNoise = silenceNoise.trim() || '-35dB'
+    const minSil = Number.parseFloat(minSilence)
+    const padVal = Number.parseFloat(silencePad)
+    if (!/^-?\d+(?:\.\d+)?dB$/.test(cleanNoise)) {
+      setErrorMsg("Enter noise threshold in decibels, e.g. '-35dB'.")
+      return
+    }
+    if (!Number.isFinite(minSil) || minSil <= 0) {
+      setErrorMsg('Min Silence must be greater than 0 seconds.')
+      return
+    }
+    if (!Number.isFinite(padVal) || padVal < 0) {
+      setErrorMsg('Pad must be 0 or greater.')
+      return
+    }
+    setRemovingSilence(true)
+    setErrorMsg(null)
+    setSilenceResult(null)
+    setUseCutAsActive(false)
+    try {
+      const res = await removeSilence(normalizedUrl, videoFile, {
+        noise: cleanNoise,
+        minSilence: minSil,
+        pad: padVal,
+      })
+      setSilenceResult(res)
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to remove silence.')
+    } finally {
+      setRemovingSilence(false)
+    }
+  }
+
+  const handleGenerateWhisper = async () => {
+    if (!activeVideoInput) {
+      setErrorMsg('Select a local video file first.')
+      return
+    }
+    setGeneratingWhisper(true)
+    setErrorMsg(null)
+    setWhisperResult(null)
+    setLoadedSrtNotice(false)
+    try {
+      const res = await generateWhisperCaptions(normalizedUrl, activeVideoInput)
+      setWhisperResult(res)
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to generate Whisper captions.')
+    } finally {
+      setGeneratingWhisper(false)
+    }
+  }
+
+  const handleLoadIntoBurnCaptions = () => {
+    if (!whisperResult?.srt_text) return
+    setSrtText(whisperResult.srt_text)
+    setCaptionMode('srt')
+    setLoadedSrtNotice(true)
+    captionsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
   }
 
   const handleUpdateCue = (idx: number, patch: Partial<LocalCaptionCue>) => {
@@ -212,7 +310,9 @@ const LocalFfmpegModalInner: React.FC<LocalFfmpegModalInnerProps> = ({
     setCues((prev) => prev.filter((_, i) => i !== idx))
   }
 
-  const actionsDisabled = !videoFile || isOffline || ffmpegMissing
+  const actionsDisabled = !activeVideoInput || isOffline || ffmpegMissing
+  const silenceDisabled = !videoFile || isOffline || ffmpegMissing
+  const whisperDisabled = !activeVideoInput || isOffline
 
   return (
     <div
@@ -323,9 +423,22 @@ const LocalFfmpegModalInner: React.FC<LocalFfmpegModalInnerProps> = ({
 
           {/* Section 1: Pick Video + Inspect */}
           <section className="space-y-2.5 rounded-xl border border-white/10 bg-black/45 p-3.5">
-            <div className="flex items-center gap-1.5 font-mono text-[9.5px] font-semibold tracking-[0.14em] text-white/65 uppercase">
-              <Film className="h-3.5 w-3.5 text-fuchsia-300" />
-              <span>1. Video File &amp; Inspect</span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-mono text-[9.5px] font-semibold tracking-[0.14em] text-white/65 uppercase">
+                <Film className="h-3.5 w-3.5 text-fuchsia-300" />
+                <span>1. Video File &amp; Inspect</span>
+              </div>
+              {useCutAsActive && silenceResult && (
+                <button
+                  type="button"
+                  onClick={() => setUseCutAsActive(false)}
+                  title="Click to switch back to the original uploaded video"
+                  className="inline-flex max-w-full cursor-pointer items-center gap-1 rounded-full border border-teal-400/40 bg-teal-500/15 px-2 py-0.5 font-mono text-[9px] font-semibold text-teal-100 transition-colors hover:border-teal-300/70 hover:bg-teal-500/25"
+                >
+                  <Check className="h-2.5 w-2.5 shrink-0" />
+                  <span className="truncate">Active: {activeVideoLabel}</span>
+                </button>
+              )}
             </div>
 
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
@@ -485,7 +598,10 @@ const LocalFfmpegModalInner: React.FC<LocalFfmpegModalInnerProps> = ({
           </section>
 
           {/* Section 3: Burn Captions (pre-filled from Storyboard) */}
-          <section className="space-y-2.5 rounded-xl border border-white/10 bg-black/45 p-3.5">
+          <section
+            ref={captionsSectionRef}
+            className="space-y-2.5 rounded-xl border border-white/10 bg-black/45 p-3.5"
+          >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 font-mono text-[9.5px] font-semibold tracking-[0.14em] text-white/65 uppercase">
                 <Subtitles className="h-3.5 w-3.5 text-sky-300" />
@@ -509,6 +625,13 @@ const LocalFfmpegModalInner: React.FC<LocalFfmpegModalInnerProps> = ({
                 ))}
               </div>
             </div>
+
+            {loadedSrtNotice && captionMode === 'srt' && (
+              <div className="flex items-center gap-1.5 rounded-lg border border-emerald-400/30 bg-emerald-500/[0.08] px-2.5 py-1.5 text-[10.5px] text-emerald-100">
+                <Check className="h-3 w-3 shrink-0 text-emerald-300" />
+                <span>Loaded from Whisper — proofread Hinglish &amp; names before burning.</span>
+              </div>
+            )}
 
             {captionMode === 'cues' ? (
               <div className="space-y-1.5">
@@ -638,6 +761,242 @@ const LocalFfmpegModalInner: React.FC<LocalFfmpegModalInnerProps> = ({
                   <Download className="h-3 w-3" />
                   <span>Download</span>
                 </a>
+              </div>
+            )}
+          </section>
+
+          {/* Section 4: Remove Silence (Dead-Air Cut) */}
+          <section className="space-y-2.5 rounded-xl border border-white/10 bg-black/45 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-mono text-[9.5px] font-semibold tracking-[0.14em] text-white/65 uppercase">
+                <AudioLines className="h-3.5 w-3.5 text-teal-300" />
+                <span>4. Remove Silence (Dead-Air Cut)</span>
+              </div>
+              <span className="font-mono text-[9px] text-white/40">
+                Cut first, caption second
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-end gap-2.5">
+              <div className="w-28">
+                <label
+                  htmlFor="ffmpeg-silence-noise"
+                  className="mb-1 block font-mono text-[9px] text-white/50 uppercase"
+                >
+                  Noise
+                </label>
+                <input
+                  id="ffmpeg-silence-noise"
+                  type="text"
+                  value={silenceNoise}
+                  onChange={(e) => setSilenceNoise(e.target.value)}
+                  placeholder="-35dB"
+                  className="w-full rounded-lg border border-white/12 bg-black/60 px-2.5 py-1.5 font-mono text-xs text-white placeholder-white/30 outline-none focus:border-teal-400/65"
+                />
+              </div>
+              <div className="w-28">
+                <label
+                  htmlFor="ffmpeg-silence-min"
+                  className="mb-1 block font-mono text-[9px] text-white/50 uppercase"
+                >
+                  Min Silence (s)
+                </label>
+                <input
+                  id="ffmpeg-silence-min"
+                  type="number"
+                  min={0.1}
+                  step="0.1"
+                  value={minSilence}
+                  onChange={(e) => setMinSilence(e.target.value)}
+                  className="w-full rounded-lg border border-white/12 bg-black/60 px-2.5 py-1.5 font-mono text-xs text-white outline-none focus:border-teal-400/65"
+                />
+              </div>
+              <div className="w-24">
+                <label
+                  htmlFor="ffmpeg-silence-pad"
+                  className="mb-1 block font-mono text-[9px] text-white/50 uppercase"
+                >
+                  Pad (s)
+                </label>
+                <input
+                  id="ffmpeg-silence-pad"
+                  type="number"
+                  min={0}
+                  step="0.05"
+                  value={silencePad}
+                  onChange={(e) => setSilencePad(e.target.value)}
+                  className="w-full rounded-lg border border-white/12 bg-black/60 px-2.5 py-1.5 font-mono text-xs text-white outline-none focus:border-teal-400/65"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleRemoveSilence()}
+                disabled={silenceDisabled || removingSilence}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-teal-400/45 bg-teal-500/18 px-3.5 py-2 font-mono text-[10.5px] font-semibold text-teal-100 transition-colors hover:border-teal-300/75 hover:bg-teal-500/28 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                {removingSilence ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <AudioLines className="h-3.5 w-3.5" />
+                )}
+                <span>{removingSilence ? 'Cutting Silence...' : 'Remove Silence'}</span>
+              </button>
+            </div>
+
+            {silenceResult && (
+              <div className="space-y-2 rounded-lg border border-emerald-400/30 bg-emerald-500/[0.08] px-3 py-2.5">
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5 font-mono text-[9.5px] font-semibold text-emerald-200">
+                      <span>
+                        {silenceResult.original_duration}s → {silenceResult.output_duration}s
+                      </span>
+                      <span className="rounded border border-emerald-400/30 bg-black/35 px-1.5 py-[1px] text-[8.5px]">
+                        -{silenceResult.removed_seconds}s removed
+                      </span>
+                      <span className="text-[9px] font-normal text-white/55">
+                        ({silenceResult.silence_regions_found} pause(s), {silenceResult.segments_kept} clip(s))
+                      </span>
+                    </div>
+                    <p
+                      className="mt-0.5 truncate font-mono text-[9.5px] text-white/60"
+                      title={silenceResult.output_path}
+                    >
+                      {silenceResult.output_path}
+                    </p>
+                  </div>
+
+                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setUseCutAsActive((prev) => !prev)}
+                      className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1.5 font-mono text-[10px] font-semibold transition-colors ${
+                        useCutAsActive
+                          ? 'border-teal-300/70 bg-teal-500/30 text-teal-50'
+                          : 'border-white/20 bg-black/40 text-white/80 hover:border-teal-400/50 hover:text-teal-100'
+                      }`}
+                    >
+                      {useCutAsActive && <Check className="h-3 w-3" />}
+                      <span>{useCutAsActive ? 'Using Cut Video' : 'Use as Active Video'}</span>
+                    </button>
+                    <a
+                      href={silenceResult.download_url}
+                      download={silenceResult.filename}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-emerald-400/45 bg-emerald-500/20 px-3 py-1.5 font-mono text-[10px] font-semibold text-emerald-100 transition-colors hover:bg-emerald-500/32 hover:text-white"
+                    >
+                      <Download className="h-3 w-3" />
+                      <span>Download</span>
+                    </a>
+                  </div>
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* Section 5: Auto-Captions (Whisper) */}
+          <section className="space-y-2.5 rounded-xl border border-white/10 bg-black/45 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-mono text-[9.5px] font-semibold tracking-[0.14em] text-white/65 uppercase">
+                <Mic className="h-3.5 w-3.5 text-violet-300" />
+                <span>5. Auto-Captions (Whisper)</span>
+              </div>
+
+              {checkingHealth ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/[0.05] px-2 py-0.5 font-mono text-[9px] text-white/55">
+                  Checking...
+                </span>
+              ) : whisperReady ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 font-mono text-[9px] font-semibold text-emerald-200">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                  Whisper Ready
+                </span>
+              ) : health?.online ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/35 bg-amber-500/15 px-2 py-0.5 font-mono text-[9px] font-semibold text-amber-200">
+                  Install faster-whisper
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/[0.04] px-2 py-0.5 font-mono text-[9px] text-white/45">
+                  Bridge Offline
+                </span>
+              )}
+            </div>
+
+            {health?.online && !whisperReady && (
+              <p className="text-[10.5px] leading-snug text-amber-100/75">
+                Optional dependency not detected on the bridge. Run{' '}
+                <code className="font-mono text-amber-100">pip install faster-whisper</code>{' '}
+                inside <code className="font-mono text-amber-100">local_backend/.venv</code> and
+                restart <code className="font-mono text-amber-100">start_bridge.bat</code>.
+              </p>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="truncate font-mono text-[9.5px] text-white/50">
+                {activeVideoLabel
+                  ? `Target: ${activeVideoLabel}`
+                  : 'Select a video in Section 1 to transcribe'}
+              </span>
+
+              <button
+                type="button"
+                onClick={() => void handleGenerateWhisper()}
+                disabled={whisperDisabled || generatingWhisper}
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-violet-400/45 bg-violet-500/18 px-3.5 py-2 font-mono text-[10.5px] font-semibold text-violet-100 transition-colors hover:border-violet-300/75 hover:bg-violet-500/28 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                {generatingWhisper ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Mic className="h-3.5 w-3.5" />
+                )}
+                <span>{generatingWhisper ? 'Transcribing...' : 'Generate SRT (Whisper)'}</span>
+              </button>
+            </div>
+
+            {whisperResult && (
+              <div className="space-y-2 rounded-lg border border-violet-400/30 bg-violet-500/[0.08] px-3 py-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5 font-mono text-[9.5px] font-semibold text-violet-100">
+                    <span>{whisperResult.cues_count} cue(s)</span>
+                    <span className="rounded border border-violet-400/30 bg-black/35 px-1.5 py-[1px] text-[8.5px]">
+                      {whisperResult.model}
+                    </span>
+                    {whisperResult.language && (
+                      <span className="rounded border border-violet-400/30 bg-black/35 px-1.5 py-[1px] text-[8.5px] uppercase">
+                        {whisperResult.language}
+                      </span>
+                    )}
+                    <span className="text-[9px] font-normal text-white/55">
+                      ({whisperResult.duration}s)
+                    </span>
+                  </div>
+
+                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleLoadIntoBurnCaptions}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-sky-400/45 bg-sky-500/20 px-2.5 py-1.5 font-mono text-[10px] font-semibold text-sky-100 transition-colors hover:bg-sky-500/32 hover:text-white"
+                    >
+                      <ArrowUpRight className="h-3 w-3" />
+                      <span>Load into Burn Captions</span>
+                    </button>
+                    <a
+                      href={whisperResult.download_url}
+                      download={whisperResult.filename}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-emerald-400/45 bg-emerald-500/20 px-3 py-1.5 font-mono text-[10px] font-semibold text-emerald-100 transition-colors hover:bg-emerald-500/32 hover:text-white"
+                    >
+                      <Download className="h-3 w-3" />
+                      <span>Download SRT</span>
+                    </a>
+                  </div>
+                </div>
+
+                <pre className="ultron-scroll max-h-40 overflow-y-auto rounded-lg border border-white/10 bg-black/60 p-2.5 font-mono text-[10px] leading-relaxed whitespace-pre-wrap text-white/85">
+                  {whisperResult.srt_text}
+                </pre>
               </div>
             )}
           </section>

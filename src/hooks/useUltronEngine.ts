@@ -1692,7 +1692,10 @@ export function useUltronEngine() {
         let finalDisplayText = parsed.displayText
         let finalSpeechText = parsed.speechText
         let resultData: ActionResultData | undefined
-        let finalModelUsed = result.modelUsed
+        let finalModelUsed =
+          result.provider === 'groq' && result.fallbackFromGemini && !result.modelUsed.includes('fallback')
+            ? `${result.modelUsed} · fallback`
+            : result.modelUsed
         let finalAgentRole: AgentRole = result.agentRole
 
         if (effectiveAction) {

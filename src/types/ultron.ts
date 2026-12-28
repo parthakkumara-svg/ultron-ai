@@ -123,6 +123,14 @@ export interface GmailMessageItem {
   isUnread: boolean
 }
 
+export interface CreatorStoryboardRow {
+  time: string
+  voiceover: string
+  onScreen: string
+  caption: string
+  brollPrompt: string
+}
+
 export interface CreatorDraft {
   title: string
   hook: string
@@ -131,6 +139,7 @@ export interface CreatorDraft {
   tags: string
   thumbnailPrompt: string
   veoPrompts: string[]
+  storyboard?: CreatorStoryboardRow[]
   spokenSummary?: string
 }
 

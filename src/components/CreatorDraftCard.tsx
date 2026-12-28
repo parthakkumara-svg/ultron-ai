@@ -13,11 +13,13 @@ import {
   Loader2,
   RefreshCw,
   Sparkles,
+  Table2,
 } from 'lucide-react'
 import {
   buildPollinationsThumbnailUrl,
   buildThumbnailFilename,
   formatCreatorDraftText,
+  formatStoryboardTableMarkdown,
   type ThumbnailAspect,
 } from '../services/creatorStudio'
 import type { CreatorDraft } from '../types/ultron'
@@ -475,6 +477,85 @@ export const CreatorDraftCard: React.FC<CreatorDraftCardProps> = ({
                     />
                   </div>
                 ))}
+              </div>
+            </div>
+          )}
+
+          {draft.storyboard && draft.storyboard.length > 0 && (
+            <div className="px-3 py-2.5">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1 font-mono text-[8px] font-semibold tracking-[0.14em] text-fuchsia-300/85 uppercase">
+                  <Table2 className="h-2.5 w-2.5" />
+                  Storyboard / Edit Plan ({draft.storyboard.length})
+                </span>
+                <CopyButton
+                  label="Table"
+                  copyKey="storyboard-table"
+                  value={formatStoryboardTableMarkdown(draft.storyboard)}
+                  copiedKey={copiedKey}
+                  onCopy={onCopyText}
+                />
+              </div>
+              <div className="ultron-scroll overflow-x-auto rounded-lg border border-fuchsia-400/20 bg-black/50">
+                <table className="w-full min-w-[540px] border-collapse text-left text-[10px] leading-snug">
+                  <thead>
+                    <tr className="border-b border-fuchsia-400/18 bg-fuchsia-500/[0.08] font-mono text-[8px] tracking-[0.1em] text-fuchsia-200/85 uppercase">
+                      <th className="whitespace-nowrap px-2 py-1.5 font-semibold">Time</th>
+                      <th className="px-2 py-1.5 font-semibold">Voiceover</th>
+                      <th className="px-2 py-1.5 font-semibold">On screen</th>
+                      <th className="px-2 py-1.5 font-semibold">Caption</th>
+                      <th className="px-2 py-1.5 font-semibold">B-roll / prompt</th>
+                      <th className="px-1.5 py-1.5 text-right font-semibold">Copy</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/[0.06]">
+                    {draft.storyboard.map((row, idx) => {
+                      const rowCopyText = `[${row.time}] VO: ${row.voiceover} | On screen: ${row.onScreen} | Caption: ${row.caption} | B-roll: ${row.brollPrompt}`
+                      return (
+                        <tr
+                          key={`sb-${idx}-${row.time}`}
+                          className="align-top transition-colors hover:bg-white/[0.025]"
+                        >
+                          <td className="whitespace-nowrap px-2 py-1.5 font-mono text-[9.5px] font-semibold text-amber-200/90">
+                            {row.time}
+                          </td>
+                          <td className="max-w-[140px] px-2 py-1.5 text-rose-50/90">
+                            {row.voiceover || '—'}
+                          </td>
+                          <td className="max-w-[120px] px-2 py-1.5 text-white/75">
+                            {row.onScreen || '—'}
+                          </td>
+                          <td className="max-w-[90px] px-2 py-1.5 font-medium text-fuchsia-100/90">
+                            {row.caption || '—'}
+                          </td>
+                          <td className="max-w-[170px] px-2 py-1.5 text-white/68">
+                            <div className="flex items-start gap-1">
+                              <span className="min-w-0 flex-1 break-words">
+                                {row.brollPrompt || '—'}
+                              </span>
+                              {row.brollPrompt && (
+                                <CopyButton
+                                  copyKey={`sb-broll-${idx}`}
+                                  value={row.brollPrompt}
+                                  copiedKey={copiedKey}
+                                  onCopy={onCopyText}
+                                />
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-1.5 py-1.5 text-right">
+                            <CopyButton
+                              copyKey={`sb-row-${idx}`}
+                              value={rowCopyText}
+                              copiedKey={copiedKey}
+                              onCopy={onCopyText}
+                            />
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
               </div>
             </div>
           )}

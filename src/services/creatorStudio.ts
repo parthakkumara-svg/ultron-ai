@@ -1,4 +1,4 @@
-import type { CreatorDraft, LanguageMode } from '../types/ultron'
+import type { CreatorDraft, CreatorStoryboardRow, LanguageMode } from '../types/ultron'
 
 export const CREATOR_DRAFT_START = '<<CREATOR_DRAFT>>'
 export const CREATOR_DRAFT_END = '<<END_DRAFT>>'
@@ -20,23 +20,36 @@ ${CREATOR_DRAFT_START}
     "Scene 2 brief cinematic video prompt",
     "Scene 3 brief cinematic video prompt"
   ],
-  "spokenSummary": "Short 1-sentence natural spoken confirmation with ONLY the catchy title (NO hashtags, NO tags list, NO commas spam, NO markdown)"
+  "storyboard": [
+    {
+      "time": "0–3s",
+      "voiceover": "Hook line matching ~2.3 wps pacing",
+      "onScreen": "Visual framing or pattern interrupt",
+      "caption": "2–5 word caption",
+      "brollPrompt": "Concrete Veo / B-roll shot prompt"
+    }
+  ],
+  "spokenSummary": "Short 1-sentence natural spoken confirmation with ONLY the catchy title (NO hashtags, NO tags list, NO table/B-roll prompts, NO markdown)"
 }
 ${CREATOR_DRAFT_END}
 
 Rules:
 - Emit VALID double-quoted JSON inside ${CREATOR_DRAFT_START}...${CREATOR_DRAFT_END} (no markdown code fences inside).
 - Put ALL draft content inside that JSON block (keep any text outside it to at most 1 brief sentence).
+- Include 3–8 concise storyboard beats when writing a script/Reel/Short/video edit plan (keep cuts ~2–4s apart and captions 2–5 words).
 - For Hinglish/Hindi script and spokenSummary, write Hindi words in Devanagari script and keep natural English words in English script so ElevenLabs pronounces them cleanly.
 - CRITICAL: Do NOT emit <<ACTION>> open_url or youtube_search tags unless the user explicitly asked to open or play YouTube.`
 
 const DRAFT_BLOCK_REGEX = /<<CREATOR_DRAFT>>([\s\S]*?)<<END_DRAFT>>/i
-const FENCED_JSON_REGEX = /```(?:json)?\s*([\s\S]*?)```/i
 const STRAY_DRAFT_MARKERS_REGEX = /<<\s*(?:CREATOR_DRAFT|END_DRAFT)\s*>>/gi
 
 function cleanString(value: unknown): string {
   if (typeof value !== 'string') return ''
   return value.replace(/\r\n/g, '\n').trim()
+}
+
+function escapeTableCell(value: string): string {
+  return value.replace(/\s+/g, ' ').replace(/\|/g, '/').trim()
 }
 
 function normalizeTags(value: unknown): string {
@@ -73,63 +86,180 @@ function normalizeVeoPrompts(value: unknown): string[] {
   return []
 }
 
-function stripJsonFences(raw: string): string {
-  const fenced = raw.match(FENCED_JSON_REGEX)
-  if (fenced?.[1]) return fenced[1].trim()
-  return raw.trim()
+function splitMarkdownTableRow(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\|/, '')
+    .replace(/\|$/, '')
+    .split('|')
+    .map((cell) => cell.trim())
+}
+
+function isSeparatorTableRow(cells: string[]): boolean {
+  return cells.length > 0 && cells.every((c) => /^:?-{2,}:?$/.test(c))
+}
+
+/**
+ * Parses a markdown storyboard table (`| Time | Voiceover | On screen | Caption | B-roll / prompt |`)
+ * into typed CreatorStoryboardRow entries for reload/Supabase rehydration and plain-text fallbacks.
+ */
+export function parseStoryboardFromText(text: string): CreatorStoryboardRow[] {
+  const rows: CreatorStoryboardRow[] = []
+  const lines = text.split('\n')
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim()
+    if (!line.startsWith('|') || !line.includes('|')) continue
+    const cells = splitMarkdownTableRow(line)
+    if (cells.length < 3 || isSeparatorTableRow(cells)) continue
+    const firstLower = cells[0].toLowerCase()
+    if (
+      firstLower === 'time' ||
+      firstLower === 'timestamp' ||
+      (cells[1]?.toLowerCase() === 'voiceover')
+    ) {
+      continue
+    }
+    const row: CreatorStoryboardRow = {
+      time: cells[0] ?? '',
+      voiceover: cells[1] ?? '',
+      onScreen: cells[2] ?? '',
+      caption: cells[3] ?? '',
+      brollPrompt: cells[4] ?? '',
+    }
+    if (row.time || row.voiceover || row.onScreen || row.brollPrompt) {
+      rows.push(row)
+    }
+    if (rows.length >= 16) break
+  }
+
+  return rows
+}
+
+function normalizeStoryboard(value: unknown): CreatorStoryboardRow[] {
+  if (typeof value === 'string') {
+    return parseStoryboardFromText(value)
+  }
+  if (!Array.isArray(value)) return []
+
+  const rows: CreatorStoryboardRow[] = []
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue
+    const rec = item as Record<string, unknown>
+    const time = cleanString(rec.time ?? rec.Time ?? rec.timestamp ?? rec.beat)
+    const voiceover = cleanString(rec.voiceover ?? rec.Voiceover ?? rec.vo ?? rec.dialogue ?? rec.script)
+    const onScreen = cleanString(rec.onScreen ?? rec.on_screen ?? rec['On screen'] ?? rec.visual ?? rec.visuals)
+    const caption = cleanString(rec.caption ?? rec.Caption ?? rec.captions)
+    const brollPrompt = cleanString(
+      rec.brollPrompt ??
+        rec.broll_prompt ??
+        rec['B-roll / prompt'] ??
+        rec.broll ??
+        rec.prompt ??
+        rec.veoPrompt,
+    )
+    if (!time && !voiceover && !onScreen && !brollPrompt) continue
+    rows.push({
+      time: time || `${rows.length * 3}–${(rows.length + 1) * 3}s`,
+      voiceover,
+      onScreen,
+      caption,
+      brollPrompt,
+    })
+    if (rows.length >= 16) break
+  }
+  return rows
+}
+
+export function formatStoryboardTableMarkdown(rows: CreatorStoryboardRow[]): string {
+  if (!rows || rows.length === 0) return ''
+  const header = '| Time | Voiceover | On screen | Caption | B-roll / prompt |'
+  const divider = '| --- | --- | --- | --- | --- |'
+  const body = rows.map(
+    (r) =>
+      `| ${escapeTableCell(r.time)} | ${escapeTableCell(r.voiceover)} | ${escapeTableCell(r.onScreen)} | ${escapeTableCell(r.caption)} | ${escapeTableCell(r.brollPrompt)} |`,
+  )
+  return [header, divider, ...body].join('\n')
 }
 
 function tryParseDraftObject(rawJson: string): CreatorDraft | null {
-  try {
-    const cleaned = stripJsonFences(rawJson)
-    const firstBrace = cleaned.indexOf('{')
-    const lastBrace = cleaned.lastIndexOf('}')
+  const trySlice = (source: string): CreatorDraft | null => {
+    const firstBrace = source.indexOf('{')
+    const lastBrace = source.lastIndexOf('}')
     if (firstBrace === -1 || lastBrace <= firstBrace) return null
-    const parsed = JSON.parse(cleaned.slice(firstBrace, lastBrace + 1)) as Record<string, unknown>
-    if (!parsed || typeof parsed !== 'object') return null
+    try {
+      const parsed = JSON.parse(source.slice(firstBrace, lastBrace + 1)) as Record<string, unknown>
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
 
-    const title = cleanString(parsed.title ?? parsed.Title)
-    const hook = cleanString(parsed.hook ?? parsed.Hook)
-    const script = cleanString(parsed.script ?? parsed.Script)
-    const description = cleanString(parsed.description ?? parsed.Description)
-    const tags = normalizeTags(parsed.tags ?? parsed.Tags)
-    const thumbnailPrompt = cleanString(
-      parsed.thumbnailPrompt ?? parsed.thumbnail_prompt ?? parsed.thumbnail ?? parsed['Thumbnail Prompt'],
-    )
-    const veoPrompts = normalizeVeoPrompts(
-      parsed.veoPrompts ??
-        parsed.veo_prompts ??
-        parsed.videoPrompts ??
-        parsed.video_prompts ??
-        parsed.scenes ??
-        parsed['Video / Veo Prompts'],
-    )
-    const spokenSummary = cleanString(parsed.spokenSummary ?? parsed.spoken_summary ?? parsed.summary)
+      const title = cleanString(parsed.title ?? parsed.Title)
+      const hook = cleanString(parsed.hook ?? parsed.Hook)
+      const script = cleanString(parsed.script ?? parsed.Script)
+      const description = cleanString(parsed.description ?? parsed.Description)
+      const tags = normalizeTags(parsed.tags ?? parsed.Tags)
+      const thumbnailPrompt = cleanString(
+        parsed.thumbnailPrompt ?? parsed.thumbnail_prompt ?? parsed.thumbnail ?? parsed['Thumbnail Prompt'],
+      )
+      const veoPrompts = normalizeVeoPrompts(
+        parsed.veoPrompts ??
+          parsed.veo_prompts ??
+          parsed.videoPrompts ??
+          parsed.video_prompts ??
+          parsed.scenes ??
+          parsed['Video / Veo Prompts'],
+      )
+      const storyboard = normalizeStoryboard(
+        parsed.storyboard ??
+          parsed.editPlan ??
+          parsed.edit_plan ??
+          parsed['Storyboard / Edit Plan'] ??
+          parsed.Storyboard,
+      )
+      const spokenSummary = cleanString(parsed.spokenSummary ?? parsed.spoken_summary ?? parsed.summary)
 
-    // Require a title and at least one substantive field so random JSON isn't mistaken for a draft
-    if (!title || (!hook && !script && !description)) return null
+      // Require a title and at least one substantive field so random JSON isn't mistaken for a draft
+      if (!title || (!hook && !script && !description)) return null
 
-    return {
-      title,
-      hook,
-      script,
-      description,
-      tags,
-      thumbnailPrompt,
-      veoPrompts,
-      ...(spokenSummary ? { spokenSummary } : {}),
+      return {
+        title,
+        hook,
+        script,
+        description,
+        tags,
+        thumbnailPrompt,
+        veoPrompts,
+        ...(storyboard.length > 0 ? { storyboard } : {}),
+        ...(spokenSummary ? { spokenSummary } : {}),
+      }
+    } catch {
+      return null
     }
-  } catch {
-    return null
   }
+
+  const trimmed = rawJson.trim()
+  const direct = trySlice(trimmed)
+  if (direct) return direct
+
+  const outerFenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)
+  if (outerFenced?.[1]) {
+    return trySlice(outerFenced[1].trim())
+  }
+  return null
 }
 
 const SECTION_HEADER_REGEX =
-  /^\s*(?:#{1,4}\s*)?(?:\*\*|__)?(Title|Hook(?:\s*\([^)]*\))?|Script|Description|Tags|Thumbnail\s*Prompt|Thumbnail|Video\s*\/\s*Veo\s*Prompts|Veo\s*Prompts|Video\s*Prompts)(?:\*\*|__)?\s*[:\-–—]\s*(.*)$/i
+  /^\s*(?:#{1,4}\s*)?(?:\*\*|__)?(Title|Hook(?:\s*\([^)]*\))?|Script|Description|Tags|Thumbnail\s*Prompt|Thumbnail|Video\s*\/\s*Veo\s*Prompts|Veo\s*Prompts|Video\s*Prompts|Storyboard(?:\s*\/\s*Edit\s*Plan)?|Edit\s*Plan)(?:\*\*|__)?\s*[:\-–—]\s*(.*)$/i
 
-function mapHeaderToKey(
-  rawHeader: string,
-): 'title' | 'hook' | 'script' | 'description' | 'tags' | 'thumbnailPrompt' | 'veoPrompts' | null {
+type DraftSectionKey =
+  | 'title'
+  | 'hook'
+  | 'script'
+  | 'description'
+  | 'tags'
+  | 'thumbnailPrompt'
+  | 'veoPrompts'
+  | 'storyboard'
+
+function mapHeaderToKey(rawHeader: string): DraftSectionKey | null {
   const h = rawHeader.toLowerCase().trim()
   if (h === 'title') return 'title'
   if (h.startsWith('hook')) return 'hook'
@@ -138,6 +268,7 @@ function mapHeaderToKey(
   if (h === 'tags') return 'tags'
   if (h.startsWith('thumbnail')) return 'thumbnailPrompt'
   if (h.includes('veo') || h.includes('video prompt')) return 'veoPrompts'
+  if (h.includes('storyboard') || h.includes('edit plan')) return 'storyboard'
   return null
 }
 
@@ -154,11 +285,8 @@ export function parseCreatorDraftFromText(text: string): CreatorDraft | null {
     : trimmed
 
   const lines = normalized.split('\n')
-  const buckets: Partial<Record<
-    'title' | 'hook' | 'script' | 'description' | 'tags' | 'thumbnailPrompt' | 'veoPrompts',
-    string[]
-  >> = {}
-  let currentKey: keyof typeof buckets | null = null
+  const buckets: Partial<Record<DraftSectionKey, string[]>> = {}
+  let currentKey: DraftSectionKey | null = null
   let matchedKeys = 0
 
   for (const line of lines) {
@@ -190,6 +318,9 @@ export function parseCreatorDraftFromText(text: string): CreatorDraft | null {
   const tags = normalizeTags((buckets.tags ?? []).join(' ').trim())
   const thumbnailPrompt = (buckets.thumbnailPrompt ?? []).join('\n').trim()
   const veoPrompts = normalizeVeoPrompts((buckets.veoPrompts ?? []).join('\n').trim())
+  const storyboard = parseStoryboardFromText(
+    buckets.storyboard ? buckets.storyboard.join('\n') : normalized,
+  )
 
   if (!hook && !script && !description) return null
 
@@ -201,6 +332,7 @@ export function parseCreatorDraftFromText(text: string): CreatorDraft | null {
     tags,
     thumbnailPrompt,
     veoPrompts,
+    ...(storyboard.length > 0 ? { storyboard } : {}),
   }
 }
 
@@ -263,6 +395,9 @@ export function formatCreatorDraftText(draft: CreatorDraft): string {
       `Video / Veo Prompts:\n${draft.veoPrompts.map((p, i) => `${i + 1}. ${p}`).join('\n')}`,
     )
   }
+  if (draft.storyboard && draft.storyboard.length > 0) {
+    sections.push(`Storyboard / Edit Plan:\n${formatStoryboardTableMarkdown(draft.storyboard)}`)
+  }
   return sections.join('\n\n')
 }
 
@@ -279,6 +414,9 @@ export function formatCreatorDraftForNote(draft: CreatorDraft): string {
   if (draft.thumbnailPrompt) lines.push(`Thumbnail Prompt: ${draft.thumbnailPrompt}`)
   if (draft.veoPrompts.length > 0) {
     lines.push(`Video / Veo Prompts:\n${draft.veoPrompts.map((p, i) => `${i + 1}. ${p}`).join('\n')}`)
+  }
+  if (draft.storyboard && draft.storyboard.length > 0) {
+    lines.push(`Storyboard / Edit Plan:\n${formatStoryboardTableMarkdown(draft.storyboard)}`)
   }
   return lines.join('\n\n').slice(0, 2400)
 }

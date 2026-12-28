@@ -234,8 +234,10 @@ const FAST_GROQ_FAILOVER_ROLES = new Set<AgentRole>([
   'GUARDIAN',
 ])
 
+export const GEMINI_FAST_FAILOVER_TIMEOUT_MS = 15000
+
 const GROQ_FAST_FAILOVER_GEMINI_OPTIONS: GeminiRequestOptions = {
-  timeoutMs: 8500,
+  timeoutMs: GEMINI_FAST_FAILOVER_TIMEOUT_MS,
   maxFallbackModels: 1,
   skipDiscovery: true,
   fastFailStatuses: [408],
@@ -249,8 +251,24 @@ function getGeminiFallbackReason(err: unknown): { reason: string; status?: numbe
         : err.attempts?.find((a) => a.status > 0)?.status
     if (status === 408) return { reason: 'HTTP 408 timeout', status }
     if (status === 429) return { reason: 'HTTP 429 rate limit', status }
+    if (status === 500) return { reason: 'HTTP 500 server error', status }
+    if (status === 502) return { reason: 'HTTP 502 bad gateway', status }
     if (status === 503) return { reason: 'HTTP 503 high demand', status }
+    if (status === 504) return { reason: 'HTTP 504 gateway timeout', status }
     if (status && status > 0) return { reason: `HTTP ${status}`, status }
+    if (/abort|timeout|timed out/i.test(`${err.message} ${err.rawMessage ?? ''}`)) {
+      return { reason: 'HTTP 408 timeout', status: 408 }
+    }
+    if (err.status === 0 || /network|fetch/i.test(`${err.message} ${err.rawMessage ?? ''}`)) {
+      return { reason: 'network error', status: 0 }
+    }
+  } else if (err instanceof Error) {
+    if (err.name === 'AbortError' || err.name === 'TimeoutError' || /abort|timeout|timed out/i.test(err.message)) {
+      return { reason: 'HTTP 408 timeout', status: 408 }
+    }
+    if (/network|fetch/i.test(err.message)) {
+      return { reason: 'network error', status: 0 }
+    }
   }
   return { reason: 'Gemini unavailable' }
 }
@@ -405,8 +423,33 @@ export async function generateOrchestratedReply(
       ...(fallbackFromVault ? { fallbackFromVault: true, fallbackReason: vaultFallbackReason } : {}),
     }
   } catch (geminiErr) {
-    if (groqKey && !groqAttempted && !signal?.aborted) {
-      const { reason, status } = getGeminiFallbackReason(geminiErr)
+    if (signal?.aborted) {
+      throw geminiErr
+    }
+    const { reason, status } = getGeminiFallbackReason(geminiErr)
+
+    if (!groqKey) {
+      console.warn(
+        `[ULTRON Orchestrator] Gemini failed (${reason}) for [${role}]; Groq fallback skipped (no Groq API key configured).`,
+        geminiErr,
+      )
+      const baseMsg =
+        geminiErr instanceof GeminiError
+          ? geminiErr.userMessage
+          : geminiErr instanceof Error
+            ? geminiErr.message
+            : `Gemini failed (${reason})`
+      throw new GeminiError(
+        `${baseMsg} (Groq fallback skipped: add a Groq API key in Settings → API Keys.)`,
+        {
+          status: status ?? (geminiErr instanceof GeminiError ? geminiErr.status : undefined),
+          rawMessage: geminiErr instanceof GeminiError ? geminiErr.rawMessage : reason,
+          attempts: geminiErr instanceof GeminiError ? geminiErr.attempts : undefined,
+        },
+      )
+    }
+
+    if (!groqAttempted) {
       console.warn(
         `[ULTRON Orchestrator] Gemini failed (${reason}) for [${role}], falling back to Groq (${GROQ_SMART_MODEL}):`,
         geminiErr,
@@ -429,6 +472,9 @@ export async function generateOrchestratedReply(
         true,
       )
       if (groqFallback) {
+        console.info(
+          `[ULTRON Orchestrator] Groq fallback succeeded for [${role}] via ${groqFallback.modelUsed} (after Gemini ${reason}).`,
+        )
         return {
           ...groqFallback,
           agentRole: role,
@@ -438,6 +484,23 @@ export async function generateOrchestratedReply(
           fallbackReason: reason,
         }
       }
+      console.error(
+        `[ULTRON Orchestrator] Both Gemini (${reason}) and Groq fallback (${GROQ_SMART_MODEL}) failed for [${role}].`,
+      )
+      const baseMsg =
+        geminiErr instanceof GeminiError
+          ? geminiErr.userMessage
+          : geminiErr instanceof Error
+            ? geminiErr.message
+            : `Gemini failed (${reason})`
+      throw new GeminiError(
+        `${baseMsg} (Groq fallback via ${GROQ_SMART_MODEL} also failed or timed out.)`,
+        {
+          status: status ?? (geminiErr instanceof GeminiError ? geminiErr.status : undefined),
+          rawMessage: geminiErr instanceof GeminiError ? geminiErr.rawMessage : reason,
+          attempts: geminiErr instanceof GeminiError ? geminiErr.attempts : undefined,
+        },
+      )
     }
     throw geminiErr
   }

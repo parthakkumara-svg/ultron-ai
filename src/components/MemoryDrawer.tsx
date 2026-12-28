@@ -733,16 +733,18 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
                               {(() => {
                                 const rawModel = msg.modelUsed?.trim() ?? ''
                                 const isGroq = rawModel.startsWith('groq')
+                                const isGroqFallback = isGroq && /\bfallback\b/i.test(rawModel)
+                                const cleanedGroq = rawModel.replace(/\s*·\s*fallback$/i, '')
                                 const isCustomVault =
                                   !isGroq &&
                                   (rawModel.startsWith('openrouter ·') ||
                                     rawModel.startsWith('anthropic ·') ||
                                     rawModel.startsWith('deepseek ·') ||
                                     rawModel.startsWith('custom ·'))
-                                const displayModel = rawModel.startsWith('groq · ')
-                                  ? rawModel
-                                  : rawModel.startsWith('groq-')
-                                    ? `groq · ${rawModel.slice('groq-'.length)}`
+                                const displayModel = cleanedGroq.startsWith('groq · ')
+                                  ? cleanedGroq
+                                  : cleanedGroq.startsWith('groq-')
+                                    ? `groq · ${cleanedGroq.slice('groq-'.length)}`
                                     : rawModel.replace(/^gemini-/, '')
 
                                 return (
@@ -759,6 +761,14 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
                                         }
                                       >
                                         {isGroq || isCustomVault ? displayModel : `· ${displayModel}`}
+                                      </span>
+                                    )}
+                                    {isGroqFallback && (
+                                      <span
+                                        title="Gemini timed out or hit a transient error — answered via Groq fallback"
+                                        className="rounded border border-amber-300/30 bg-amber-500/[0.08] px-1.5 py-[1px] font-mono text-[8px] tracking-[0.08em] text-amber-200/85 lowercase"
+                                      >
+                                        groq fallback
                                       </span>
                                     )}
                                   </span>

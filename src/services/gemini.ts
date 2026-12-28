@@ -356,6 +356,14 @@ function mapGeminiError(
     }
   }
 
+  if (status === 408) {
+    return {
+      friendly: `HTTP 408 (${model}): Request timed out — ${detail}`,
+      canFallback: true,
+      retryReason: 'HTTP 408 timeout',
+    }
+  }
+
   if (status === 503 || lower.includes('unavailable') || lower.includes('overloaded')) {
     return {
       friendly: `HTTP ${status || 503} (${model}): Server overloaded — ${detail}`,
@@ -434,7 +442,11 @@ async function requestGeminiModel(
     } catch {
       const snippet = rawFallbackText.replace(/\s+/g, ' ').trim().slice(0, 140)
       const rawMessage = snippet || `Unreadable response body (HTTP ${response.status})`
-      const canFallback = response.status === 429 || response.status === 503 || response.status >= 500
+      const canFallback =
+        response.status === 408 ||
+        response.status === 429 ||
+        response.status === 503 ||
+        response.status >= 500
       console.warn(`[ULTRON Gemini] ${model} failed`, {
         status: response.status,
         rawMessage,
@@ -501,12 +513,19 @@ async function requestGeminiModel(
 
     return { text, status: 200 }
   } catch (err) {
-    if (controller.signal.aborted) {
-      if (signal?.aborted) {
-        throw new GeminiError('Request cancelled.')
-      }
+    if (signal?.aborted) {
+      throw new GeminiError('Request cancelled.')
+    }
+    const errName = err instanceof Error ? err.name : ''
+    const isTimeoutOrAbort =
+      controller.signal.aborted || errName === 'AbortError' || errName === 'TimeoutError'
+    if (isTimeoutOrAbort) {
       const timeoutSecs = (timeoutMs / 1000).toFixed(timeoutMs % 1000 === 0 ? 0 : 1)
-      const rawMessage = `Timed out after ${timeoutSecs}s`
+      const rawMessage = controller.signal.aborted
+        ? `Timed out after ${timeoutSecs}s`
+        : err instanceof Error && err.message
+          ? err.message
+          : `Request aborted/timed out (${timeoutSecs}s)`
       console.warn(`[ULTRON Gemini] ${model} timeout`, { status: 408, rawMessage })
       return {
         text: '',

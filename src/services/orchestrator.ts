@@ -40,10 +40,16 @@ const SALES_PATTERN =
   /\b(?:cold\s+email|cold\s+dm|sales\s+pitch|pitch\s+deck|lead\s+gen(?:eration)?|outreach|prospect(?:ing)?|follow[\s-]up\s+(?:email|message|dm)|objection\s+handl|pricing\s+proposal|client\s+proposal|close\s+(?:the\s+)?deal|discovery\s+call|crm\s+note|b2b\s+sales)\b|सेल्स|पिच|आउटरीच|लीड्स/iu
 
 const CRITIC_PATTERN =
-  /\b(?:critique|review\s+(?:this|my|the)|audit\s+(?:this|my|the)|roast\s+(?:this|my)|find\s+(?:flaws|bugs|issues|gaps)|pros\s+and\s+cons|weaknesses|sanity\s+check|rate\s+(?:this|my)|score\s+(?:this|my)|evaluate\s+(?:this|my)|error[\s-]?check(?:ing)?|check\s+(?:my|this)\s+(?:draft|code|essay|plan|prompt|email|script|reply)|improve\s+(?:my|this)\s+(?:draft|code|essay|copy|writing|reply|script)|feedback\s+on|quality\s+check|is\s+there\s+any\s+(?:mistake|bug|issue|error)\s+in)\b|रिव्यू|कमियाँ|फीडबैक|गलती\s+चेक/iu
+  /\b(?:critique|review|(?<!\bseo\s)audit|roast\s+(?:this|my)|find\s+(?:flaws|bugs|issues|gaps)|pros\s+and\s+cons|weaknesses|sanity\s+check|(?<!\b(?:gold|silver|usd|inr|dollar|rupee|petrol|diesel|fuel|interest|exchange|conversion|click|bounce|heart|frame|refresh|tax|inflation|market|flat|hourly|daily|burn|run|success|growth|adoption|churn|open|response|error|bit|sample|shipping|mortgage|birth|death|unemployment)\s)rate(?!\s+(?:limit|limits|limiting|of\s+(?:interest|inflation|return|exchange)|card|per\b))|score|evaluate|feedback|error[\s-]?check(?:ing)?|check\s+(?:my|this)\s+(?:idea|draft|code|essay|plan|prompt|email|script|reply|resume|copy|pitch)|(?:idea|draft|code|essay|plan|prompt|script|reply|resume|copy|pitch)\s+check\s+karo|improve\s+(?:my|this)\s+(?:idea|draft|code|essay|copy|writing|reply|script|resume|pitch)|improve\s+karo|galti(?:ya|yan|yaan)?\s+(?:nikalo|batao|dhundho|check)|kami(?:ya|yan|yaan)?\s+(?:nikalo|batao)|quality\s+check|is\s+there\s+any\s+(?:mistake|bug|issue|error)\s+in)\b|रिव्यू|कमियाँ|फीडबैक|गलती\s*(?:निकालो|बताओ|चेक)|स्कोर\s*(?:करो|दो)|इम्प्रूव\s*करो/iu
+
+const CRITIC_STRONG_PATTERN =
+  /\b(?:critique|review|(?<!\bseo\s)audit|roast\s+(?:this|my)|find\s+(?:flaws|bugs|issues|gaps)|pros\s+and\s+cons|weaknesses|sanity\s+check|(?<!\b(?:gold|silver|usd|inr|dollar|rupee|petrol|diesel|fuel|interest|exchange|conversion|click|bounce|heart|frame|refresh|tax|inflation|market|flat|hourly|daily|burn|run|success|growth|adoption|churn|open|response|error|bit|sample|shipping|mortgage|birth|death|unemployment)\s)rate(?!\s+(?:limit|limits|limiting|of\s+(?:interest|inflation|return|exchange)|card|per\b))|score|evaluate|feedback|check\s+(?:my|this)\s+(?:idea|draft|code|essay|plan|prompt|email|script|reply|resume|copy|pitch)|(?:idea|draft|code|essay|plan|prompt|script|reply|resume|copy|pitch)\s+check\s+karo|galti(?:ya|yan|yaan)?\s+(?:nikalo|batao|dhundho|check)|kami(?:ya|yan|yaan)?\s+(?:nikalo|batao)|quality\s+check)\b|रिव्यू|कमियाँ|फीडबैक|गलती\s*(?:निकालो|बताओ|चेक)|स्कोर\s*(?:करो|दो)/iu
 
 const EVOLVER_PATTERN =
-  /\b(?:optimize\s+(?:this|my|the)?\s*(?:workflow|process|prompt|system|setup|routine)|automate|automation\s+(?:ideas?|plan|workflow)|workflow\s+(?:upgrade|optimization|ideas?)|improve\s+(?:this|my|the)\s*(?:workflow|prompt|process|routine|setup|system)|upgrade\s+(?:this|my|the)?\s*(?:workflow|system|prompt|setup)|how\s+(?:can|do)\s+i\s+(?:improve|upgrade|optimize|automate)|how\s+to\s+(?:improve|upgrade|optimize|automate)\s+(?:this|my|the)?\s*(?:workflow|system|process|setup)|make\s+(?:this|it)\s+(?:faster|better|smarter)|iterate\s+on|level\s+up|bottleneck)\b|ऑटोमेट|अपग्रेड|बेहतर\s+बनाओ/iu
+  /\b(?:workflows?|upgrades?|optimi[sz](?:e|ation|ing)|automate|automation(?:\s+(?:ideas?|plan|workflow))?|system\s+(?:ko\s+)?improve|improve\s+(?:this|my|the)?\s*(?:workflow|prompt|process|routine|setup|system)|(?:workflow|system|process|setup|routine)\s+(?:ko\s+)?(?:improve|upgrade|optimi[sz]e|automate)|bottlenecks?|behtar\s+kaise\s+(?:kare|karein|banaye|banayein|banau|ho|hoga)|how\s+(?:can|do)\s+i\s+(?:improve|upgrade|optimi[sz]e|automate)|how\s+to\s+(?:improve|upgrade|optimi[sz]e|automate)\s+(?:this|my|the)?\s*(?:workflow|system|process|setup)|make\s+(?:this|it)\s+(?:faster|better|smarter)|iterate\s+on|level\s+up)\b|ऑटोमेट|अपग्रेड|वर्कफ़्लो|वर्कफ्लो|बेहतर\s*(?:बनाओ|कैसे\s*करे|कैसे\s*बनाएं)/iu
+
+const EXPLICIT_WEB_SEARCH_PATTERN =
+  /\b(?:web\s+search|google\s+(?:pe|par|me|mein|search|karo)|search\s+(?:the\s+web|online|karo|kar\s*do|for)|latest\s+(?:news|headlines?|updates?)|breaking\s+news|today(?:'s)?\s+news|aaj\s+(?:ki|ke)\s+(?:news|khabar)|live\s+(?:score|match|news|update)|match\s+score|cricket\s+score|football\s+score|ipl\s+score)\b|ताज़ा\s*खबर|ताजा\s*खबर|लाइव\s*स्कोर|सर्च\s*करो/iu
 
 const EXPLICIT_CREATOR_MEDIA_PATTERN =
   /\b(?:youtube|yt|you\s+tube|video|videos|shorts?|reels?|tiktok|instagram|channel|thumbnail|thumb\s*nail|hashtags?|captions?|vlogs?|storyboard|outro|intro\s+likho)\b|यूट्यूब|वीडियो|शॉर्ट|रील|थंबनेल|टैग|डिस्क्रिप्शन|आइडिया/iu
@@ -62,7 +68,7 @@ export function classifyAgentRole(rawInput: string, hasLocalOperatorMatch = fals
   const hasMediaCreatorContext = EXPLICIT_CREATOR_MEDIA_PATTERN.test(text)
   const isCodingHookOrScript = !hasMediaCreatorContext && CODING_CONTEXT_PATTERN.test(text)
   const isPureCritiqueRequest =
-    CRITIC_PATTERN.test(text) &&
+    CRITIC_STRONG_PATTERN.test(text) &&
     !/\b(?:banao|likho|generate|create|write\s+(?:a\s+)?(?:new\s+)?(?:video|short|reel|youtube))\b/iu.test(text)
 
   // 1. CREATOR priority (Phase 2 YouTube Creator Studio) unless explicitly opening/playing YouTube,
@@ -79,6 +85,7 @@ export function classifyAgentRole(rawInput: string, hasLocalOperatorMatch = fals
   if (
     !hasLocalOperatorMatch &&
     SALES_PATTERN.test(text) &&
+    !isPureCritiqueRequest &&
     !/\b(?:unread|inbox|check\s+(?:my\s+)?emails?|kal\s+ke|cal\s+ka|aaj\s+ka|open|kholo)\b/iu.test(text)
   ) {
     return 'SALES'
@@ -96,24 +103,26 @@ export function classifyAgentRole(rawInput: string, hasLocalOperatorMatch = fals
   if (OPERATOR_PATTERN.test(text)) return 'OPERATOR'
   // 5. Blueprint safety queries
   if (GUARDIAN_QUERY_PATTERN.test(text)) return 'GUARDIAN'
-  // 6. CRITIC priority ahead of RESEARCHER so "score this draft / check my code" isn't hijacked by bare "score"
-  if (
-    CRITIC_PATTERN.test(text) &&
-    !/\b(?:live\s+score|match\s+score|cricket|football|ipl|latest|news|trending|search\s+karo|web\s+search)\b/iu.test(
-      text,
-    )
-  ) {
-    return 'CRITIC'
+
+  // 6. Batch 1 specialist agents take priority over RESEARCHER and GENERAL unless the user
+  //    explicitly requests web search / latest news / google / live match score.
+  const isExplicitWebSearch = EXPLICIT_WEB_SEARCH_PATTERN.test(text)
+  if (!isExplicitWebSearch) {
+    if (CRITIC_STRONG_PATTERN.test(text)) return 'CRITIC'
+    if (EVOLVER_PATTERN.test(text)) return 'EVOLVER'
+    if (CRITIC_PATTERN.test(text)) return 'CRITIC'
+    if (ARCHITECT_PATTERN.test(text)) return 'ARCHITECT'
+    if (isCodingHookOrScript && BUILDER_PATTERN.test(text)) return 'BUILDER'
+    if (TRADER_PATTERN.test(text)) return 'TRADER'
+    if (MARKETER_PATTERN.test(text)) return 'MARKETER'
+    if (BUILDER_PATTERN.test(text)) return 'BUILDER'
   }
+
   // 7. RESEARCHER priority (Phase 3 live web search & summarization)
   if (RESEARCHER_PATTERN.test(text)) return 'RESEARCHER'
   // 8. Remaining specialist blueprint agents
   if (TRADER_PATTERN.test(text)) return 'TRADER'
   if (MARKETER_PATTERN.test(text)) return 'MARKETER'
-  if (CRITIC_PATTERN.test(text)) return 'CRITIC'
-  if (EVOLVER_PATTERN.test(text)) return 'EVOLVER'
-  if (ARCHITECT_PATTERN.test(text)) return 'ARCHITECT'
-  if (BUILDER_PATTERN.test(text)) return 'BUILDER'
 
   return 'GENERAL'
 }

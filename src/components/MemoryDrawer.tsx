@@ -17,13 +17,37 @@ import {
 import { getAgentBadgeClass } from '../constants/agents'
 import { CreatorDraftCard } from './CreatorDraftCard'
 import {
+  ArchitectPlanCard,
+  BuilderSolutionCard,
+  CriticReviewCard,
+  EvolverUpgradeCard,
+} from './SpecialistAgentCards'
+import {
   buildCreatorSpokenSummary,
   getCreatorDraftNoteHeader,
   parseCreatorDraftFromText,
 } from '../services/creatorStudio'
+import {
+  buildArchitectSpokenSummary,
+  buildBuilderSpokenSummary,
+  buildCriticSpokenSummary,
+  buildEvolverSpokenSummary,
+  getArchitectNoteHeader,
+  parseArchitectPlanFromText,
+  parseBuilderSolutionFromText,
+  parseCriticReviewFromText,
+  parseEvolverUpgradeFromText,
+} from '../services/specialistAgents'
 import { compareMessagesChronologically } from '../services/storage'
 import { getSourceChipLabel, stripUrlsForSpeech } from '../services/webSearch'
-import type { AssistantState, ChatMessage, CreatorDraft, LanguageMode, UltronNote } from '../types/ultron'
+import type {
+  ArchitectPlan,
+  AssistantState,
+  ChatMessage,
+  CreatorDraft,
+  LanguageMode,
+  UltronNote,
+} from '../types/ultron'
 
 export type SideDrawerTab = 'memory' | 'notes'
 
@@ -43,6 +67,7 @@ interface MemoryDrawerProps {
   onNotifyCopied: () => void
   onAddNote: (text: string) => void
   onSaveDraftToNotes: (draft: CreatorDraft) => void
+  onSavePlanToNotes: (plan: ArchitectPlan) => void
   onToggleNote: (id: string) => void
   onDeleteNote: (id: string) => void
   onClearNotes: (filter: 'all' | 'completed') => void
@@ -75,6 +100,7 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
   onNotifyCopied,
   onAddNote,
   onSaveDraftToNotes,
+  onSavePlanToNotes,
   onToggleNote,
   onDeleteNote,
   onClearNotes,
@@ -265,14 +291,50 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
                     ? (msg.resultData?.creatorDraft ??
                       (msg.agentRole === 'CREATOR' ? parseCreatorDraftFromText(msg.text) : null))
                     : null
+                  const architectPlan =
+                    !isUser && !creatorDraft
+                      ? (msg.resultData?.architectPlan ??
+                        (msg.agentRole === 'ARCHITECT' ? parseArchitectPlanFromText(msg.text) : null))
+                      : null
+                  const builderSolution =
+                    !isUser && !creatorDraft && !architectPlan
+                      ? (msg.resultData?.builderSolution ??
+                        (msg.agentRole === 'BUILDER' ? parseBuilderSolutionFromText(msg.text) : null))
+                      : null
+                  const criticReview =
+                    !isUser && !creatorDraft && !architectPlan && !builderSolution
+                      ? (msg.resultData?.criticReview ??
+                        (msg.agentRole === 'CRITIC' ? parseCriticReviewFromText(msg.text) : null))
+                      : null
+                  const evolverUpgrade =
+                    !isUser && !creatorDraft && !architectPlan && !builderSolution && !criticReview
+                      ? (msg.resultData?.evolverUpgrade ??
+                        (msg.agentRole === 'EVOLVER' ? parseEvolverUpgradeFromText(msg.text) : null))
+                      : null
+
                   const isDraftSaved = creatorDraft
                     ? notes.some((n) => n.text.startsWith(getCreatorDraftNoteHeader(creatorDraft.title)))
                     : false
+                  const isPlanSaved = architectPlan
+                    ? notes.some((n) => n.text.startsWith(getArchitectNoteHeader(architectPlan.goalSummary)))
+                    : false
                   const replayText = creatorDraft
                     ? buildCreatorSpokenSummary(creatorDraft, isDraftSaved, languageMode)
-                    : msg.agentRole === 'RESEARCHER' && msg.resultData?.kind === 'web_sources'
-                      ? stripUrlsForSpeech(msg.text)
-                      : msg.text
+                    : architectPlan
+                      ? buildArchitectSpokenSummary(architectPlan, languageMode)
+                      : builderSolution
+                        ? buildBuilderSpokenSummary(builderSolution, languageMode)
+                        : criticReview
+                          ? buildCriticSpokenSummary(criticReview, languageMode)
+                          : evolverUpgrade
+                            ? buildEvolverSpokenSummary(evolverUpgrade, languageMode)
+                            : msg.agentRole === 'RESEARCHER' && msg.resultData?.kind === 'web_sources'
+                              ? stripUrlsForSpeech(msg.text)
+                              : msg.text
+
+                  const scopedCopiedKey = copiedId?.startsWith(`${msg.id}:`)
+                    ? copiedId.slice(msg.id.length + 1)
+                    : null
 
                   return (
                     <div
@@ -285,11 +347,41 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
                             draft={creatorDraft}
                             isSavedToNotes={isDraftSaved}
                             onSaveToNotes={onSaveDraftToNotes}
-                            copiedKey={
-                              copiedId?.startsWith(`${msg.id}:`)
-                                ? copiedId.slice(msg.id.length + 1)
-                                : null
-                            }
+                            copiedKey={scopedCopiedKey}
+                            onCopyText={(value, key) => void handleCopy(`${msg.id}:${key}`, value)}
+                          />
+                        </div>
+                      ) : architectPlan ? (
+                        <div className="w-full max-w-[96%]">
+                          <ArchitectPlanCard
+                            plan={architectPlan}
+                            isSavedToNotes={isPlanSaved}
+                            onSaveToNotes={onSavePlanToNotes}
+                            copiedKey={scopedCopiedKey}
+                            onCopyText={(value, key) => void handleCopy(`${msg.id}:${key}`, value)}
+                          />
+                        </div>
+                      ) : builderSolution ? (
+                        <div className="w-full max-w-[96%]">
+                          <BuilderSolutionCard
+                            solution={builderSolution}
+                            copiedKey={scopedCopiedKey}
+                            onCopyText={(value, key) => void handleCopy(`${msg.id}:${key}`, value)}
+                          />
+                        </div>
+                      ) : criticReview ? (
+                        <div className="w-full max-w-[96%]">
+                          <CriticReviewCard
+                            review={criticReview}
+                            copiedKey={scopedCopiedKey}
+                            onCopyText={(value, key) => void handleCopy(`${msg.id}:${key}`, value)}
+                          />
+                        </div>
+                      ) : evolverUpgrade ? (
+                        <div className="w-full max-w-[96%]">
+                          <EvolverUpgradeCard
+                            upgrade={evolverUpgrade}
+                            copiedKey={scopedCopiedKey}
                             onCopyText={(value, key) => void handleCopy(`${msg.id}:${key}`, value)}
                           />
                         </div>

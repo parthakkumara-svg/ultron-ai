@@ -143,6 +143,7 @@ export function App() {
         onNotifyCopied={handleNotifyCopied}
         onAddNote={engine.addNote}
         onSaveDraftToNotes={engine.saveCreatorDraftNote}
+        onSavePlanToNotes={engine.saveArchitectPlanNote}
         onToggleNote={engine.toggleNote}
         onDeleteNote={engine.deleteNote}
         onClearNotes={engine.clearNotes}

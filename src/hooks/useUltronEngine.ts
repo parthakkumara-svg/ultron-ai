@@ -92,9 +92,22 @@ import {
   shouldTriggerLiveWebSearch,
   stripUrlsForSpeech,
 } from '../services/webSearch'
+import {
+  buildArchitectSpokenSummary,
+  buildBuilderSpokenSummary,
+  buildCriticSpokenSummary,
+  buildEvolverSpokenSummary,
+  formatArchitectPlanForNote,
+  getArchitectNoteHeader,
+  parseArchitectPlan,
+  parseBuilderSolution,
+  parseCriticReview,
+  parseEvolverUpgrade,
+} from '../services/specialistAgents'
 import { getYouTubeChannelStats, searchYouTubeVideos } from '../services/youtube'
 import type {
   ActionResultData,
+  ArchitectPlan,
   CreatorDraft,
   WebSearchSource,
   ActiveTimer,
@@ -1749,6 +1762,58 @@ export function useUltronEngine() {
               durationMs: 3600,
             })
           }
+        } else if (finalAgentRole === 'ARCHITECT') {
+          const archParsed = parseArchitectPlan(result.rawText)
+          if (archParsed.plan) {
+            finalDisplayText = archParsed.cleanText
+            finalSpeechText = buildArchitectSpokenSummary(
+              archParsed.plan,
+              settingsRef.current.languageMode,
+            )
+            resultData = {
+              kind: 'architect_plan',
+              architectPlan: archParsed.plan,
+            }
+          }
+        } else if (finalAgentRole === 'BUILDER') {
+          const buildParsed = parseBuilderSolution(result.rawText)
+          if (buildParsed.solution) {
+            finalDisplayText = buildParsed.cleanText
+            finalSpeechText = buildBuilderSpokenSummary(
+              buildParsed.solution,
+              settingsRef.current.languageMode,
+            )
+            resultData = {
+              kind: 'builder_solution',
+              builderSolution: buildParsed.solution,
+            }
+          }
+        } else if (finalAgentRole === 'CRITIC') {
+          const criticParsed = parseCriticReview(result.rawText)
+          if (criticParsed.review) {
+            finalDisplayText = criticParsed.cleanText
+            finalSpeechText = buildCriticSpokenSummary(
+              criticParsed.review,
+              settingsRef.current.languageMode,
+            )
+            resultData = {
+              kind: 'critic_review',
+              criticReview: criticParsed.review,
+            }
+          }
+        } else if (finalAgentRole === 'EVOLVER') {
+          const evolverParsed = parseEvolverUpgrade(result.rawText)
+          if (evolverParsed.upgrade) {
+            finalDisplayText = evolverParsed.cleanText
+            finalSpeechText = buildEvolverSpokenSummary(
+              evolverParsed.upgrade,
+              settingsRef.current.languageMode,
+            )
+            resultData = {
+              kind: 'evolver_upgrade',
+              evolverUpgrade: evolverParsed.upgrade,
+            }
+          }
         } else if (webSources.length > 0) {
           finalAgentRole = 'RESEARCHER'
           if (isPlaceholderSearchReply(finalDisplayText)) {
@@ -1768,7 +1833,13 @@ export function useUltronEngine() {
           }
         }
 
-        if (finalAgentRole === 'RESEARCHER') {
+        if (
+          finalAgentRole === 'RESEARCHER' ||
+          finalAgentRole === 'ARCHITECT' ||
+          finalAgentRole === 'BUILDER' ||
+          finalAgentRole === 'CRITIC' ||
+          finalAgentRole === 'EVOLVER'
+        ) {
           finalSpeechText = stripUrlsForSpeech(finalSpeechText)
         }
 
@@ -2782,6 +2853,45 @@ export function useUltronEngine() {
     [playConfirmChimeIfEnabled, pushToast],
   )
 
+  const saveArchitectPlanNote = useCallback(
+    (plan: ArchitectPlan, options?: { silent?: boolean }): boolean => {
+      const header = getArchitectNoteHeader(plan.goalSummary)
+      const current = notesRef.current
+      if (current.some((n) => n.text.startsWith(header))) {
+        if (!options?.silent) {
+          pushToast({
+            kind: 'info',
+            title: 'Already in Notes',
+            message: `“${plan.goalSummary.slice(0, 60)}” is already saved in the Notes tab.`,
+            durationMs: 2800,
+          })
+        }
+        return false
+      }
+      const noteText = formatArchitectPlanForNote(plan)
+      const newNote: UltronNote = {
+        id: makeId('note'),
+        text: noteText,
+        completed: false,
+        createdAt: Date.now(),
+      }
+      const updated = [newNote, ...current].slice(0, 120)
+      notesRef.current = updated
+      setNotes(updated)
+      playConfirmChimeIfEnabled()
+      if (!options?.silent) {
+        pushToast({
+          kind: 'success',
+          title: 'Plan Saved to Notes',
+          message: `Blueprint plan “${plan.goalSummary.slice(0, 60)}” added to Notes.`,
+          durationMs: 3200,
+        })
+      }
+      return true
+    },
+    [playConfirmChimeIfEnabled, pushToast],
+  )
+
   const toggleNote = useCallback(
     (id: string) => {
       sfxEngine.unlock()
@@ -3182,6 +3292,7 @@ export function useUltronEngine() {
     resetVoiceprint,
     addNote,
     saveCreatorDraftNote,
+    saveArchitectPlanNote,
     toggleNote,
     deleteNote,
     clearNotes,

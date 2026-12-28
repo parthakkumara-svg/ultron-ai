@@ -131,6 +131,53 @@ export interface WebSearchSource {
   sourceName?: string
 }
 
+export interface ArchitectPhase {
+  title: string
+  steps: string[]
+}
+
+export interface ArchitectPlan {
+  goalSummary: string
+  phases: ArchitectPhase[]
+  risks: string[]
+  spokenSummary?: string
+}
+
+export interface BuilderCodeBlock {
+  label?: string
+  language: string
+  code: string
+}
+
+export interface BuilderSolution {
+  approach: string
+  codeBlocks: BuilderCodeBlock[]
+  nextSteps: string
+  spokenSummary?: string
+}
+
+export interface CriticReview {
+  score: string
+  verdict: string
+  issues: string[]
+  fixes: string[]
+  improvedVersion?: string
+  spokenSummary?: string
+}
+
+export interface EvolverProposal {
+  title: string
+  impact: 'HIGH' | 'MEDIUM' | 'LOW'
+  detail: string
+}
+
+export interface EvolverUpgrade {
+  bottleneck: string
+  proposals: EvolverProposal[]
+  nextAction: string
+  spokenSummary?: string
+}
+
 export interface ActionResultData {
   kind:
     | 'calendar_events'
@@ -141,6 +188,10 @@ export interface ActionResultData {
     | 'notes'
     | 'creator_draft'
     | 'web_sources'
+    | 'architect_plan'
+    | 'builder_solution'
+    | 'critic_review'
+    | 'evolver_upgrade'
   events?: GoogleCalendarEventItem[]
   createdEvent?: GoogleCalendarEventItem
   channel?: YouTubeChannelStats
@@ -149,6 +200,10 @@ export interface ActionResultData {
   notes?: UltronNote[]
   creatorDraft?: CreatorDraft
   sources?: WebSearchSource[]
+  architectPlan?: ArchitectPlan
+  builderSolution?: BuilderSolution
+  criticReview?: CriticReview
+  evolverUpgrade?: EvolverUpgrade
 }
 
 export type BrowserTarget = 'chrome' | 'edge' | 'firefox' | 'brave'

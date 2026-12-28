@@ -1,4 +1,10 @@
 import { CREATOR_STUDIO_DIRECTIVE } from '../services/creatorStudio'
+import {
+  ARCHITECT_DIRECTIVE,
+  BUILDER_DIRECTIVE,
+  CRITIC_DIRECTIVE,
+  EVOLVER_DIRECTIVE,
+} from '../services/specialistAgents'
 import type { AgentRole, VaultProvider } from '../types/ultron'
 
 export interface AgentBlueprintMeta {
@@ -106,8 +112,7 @@ export const AGENT_REGISTRY: Record<AgentRole, AgentBlueprintMeta> = {
     label: 'ARCHITECT',
     domain: 'Planning',
     badgeClass: 'border-indigo-400/40 bg-indigo-500/15 text-indigo-200',
-    directive:
-      'Active agent role: 01 ARCHITECT — systems & project planning specialist. Design clear blueprints, roadmaps, database schemas, and step-by-step execution plans concisely.',
+    directive: ARCHITECT_DIRECTIVE,
   },
   BUILDER: {
     role: 'BUILDER',
@@ -115,8 +120,7 @@ export const AGENT_REGISTRY: Record<AgentRole, AgentBlueprintMeta> = {
     label: 'BUILDER',
     domain: 'Coding',
     badgeClass: 'border-cyan-400/40 bg-cyan-500/15 text-cyan-200',
-    directive:
-      'Active agent role: 02 BUILDER — senior engineering specialist. Solve coding, debugging, refactoring, API, and implementation questions with crisp, accurate, production-grade guidance.',
+    directive: BUILDER_DIRECTIVE,
   },
   RESEARCHER: {
     role: 'RESEARCHER',
@@ -186,8 +190,7 @@ export const AGENT_REGISTRY: Record<AgentRole, AgentBlueprintMeta> = {
     label: 'CRITIC',
     domain: 'Quality Review',
     badgeClass: 'border-rose-400/40 bg-rose-500/15 text-rose-200',
-    directive:
-      'Active agent role: 10 CRITIC — rigorous quality & red-team reviewer. Spot flaws, weak assumptions, edge cases, and clarity gaps directly with concrete actionable fixes.',
+    directive: CRITIC_DIRECTIVE,
   },
   EVOLVER: {
     role: 'EVOLVER',
@@ -195,8 +198,7 @@ export const AGENT_REGISTRY: Record<AgentRole, AgentBlueprintMeta> = {
     label: 'EVOLVER',
     domain: 'Workflow Upgrades',
     badgeClass: 'border-teal-400/40 bg-teal-500/15 text-teal-200',
-    directive:
-      'Active agent role: 11 EVOLVER — automation & workflow upgrade specialist. Suggest pragmatic ways to streamline prompts, tools, habits, and repetitive tasks for higher leverage.',
+    directive: EVOLVER_DIRECTIVE,
   },
   GUARDIAN: {
     role: 'GUARDIAN',

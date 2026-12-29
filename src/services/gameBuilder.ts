@@ -908,6 +908,8 @@ Strict repair rules:
 - Output ONLY ONE markdown code fence starting with \`\`\`html containing the complete fixed <!DOCTYPE html> ... </html> document.
 - Use standard ASCII quotes (' and ") only — NEVER smart/curly quotes or HTML entities inside <script>.
 - Keep all existing gameplay, Canvas visuals, controls, responsive 100vw x 100vh sizing, and localStorage high-score logic working.
+- Preserve Full Gameplay Loop: NEVER simplify, remove, or comment out obstacles, collectibles, the spawner, collision detection, gameOver(), or restart just to silence an error. Keep the complete obstacles/collectibles arrays, spawn timer, movement, rendering, and hit detection active and working.
+- Visible Ground / Lane Line & Early Spawns: Ensure a bright, high-contrast ground line/neon track is drawn at a shared logical groundY (CSS viewport pixels, e.g. H * 0.78), spawn the first visible obstacle within 1.0-1.5 seconds of starting a run, and keep high-contrast obstacles (e.g. #ff00ff / #ff3b6b) and collectible orbs (#00ff9a) rendered strictly inside the visible playfield (y = groundY - height).
 - Do NOT inject any Ultron buttons, overlays, or branding.${blankCanvasGuidance}
 - ${hasSdk ? `Keep the CrazyGames SDK v3 tag (<script src="${CRAZYGAMES_SDK_URL}"></script>) intact.` : 'Do NOT add any external script tags.'}
 

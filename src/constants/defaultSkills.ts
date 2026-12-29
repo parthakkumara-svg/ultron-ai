@@ -405,6 +405,204 @@ When CrazyGames SDK is enabled:
 ## QA Gate (10 CRITIC)
 - Verify hitbox/collision fairness, boundary clamping, clean restart state reset, no console errors, zero external asset URLs, and mobile/desktop \`100vw × 100vh\` fit.`,
   },
+  {
+    id: 'skill-superpowers-brainstorming',
+    name: 'brainstorming',
+    description:
+      'obra/superpowers: Explore core intent, mechanics, controls, score loop, and visual theme before any implementation begins.',
+    assignedAgents: ['CREATOR'],
+    enabled: true,
+    intentKeywords: [
+      'game-builder',
+      'game builder',
+      'html5 game',
+      'browser game',
+      'canvas game',
+      'crazygames',
+      'playable game',
+      'build a game',
+      'make a game',
+      'create a game',
+      'game banao',
+      'arcade game',
+      'brainstorm',
+      'concept',
+      'mechanics',
+      'design',
+      'plan',
+    ],
+    content: `# Brainstorming (obra/superpowers · .agents/skills/brainstorming)
+
+Source: \`.agents/skills/brainstorming/SKILL.md\`
+
+## Rules for 05 CREATOR
+- Clarify the player goal and core fun **before** any code is written.
+- Lock down concrete decisions instead of vague ideas:
+  1. **Core Loop:** One repeatable action + immediate feedback + escalating risk/reward.
+  2. **Mechanics:** 2–4 distinct, testable mechanics (movement, obstacle/enemy, scoring, power-up).
+  3. **Controls:** Exact desktop keyboard keys AND mobile touch/mouse controls.
+  4. **Score Loop:** Live score, streak/multiplier trigger, and persistent high-score rule.
+  5. **Visual Theme:** High-contrast procedural Canvas palette, figure-ground readability, and particle cues (zero external images).
+- Prefer one sharp, cohesive arcade concept over bloated feature lists.`,
+  },
+  {
+    id: 'skill-superpowers-writing-plans',
+    name: 'writing-plans',
+    description:
+      'obra/superpowers: Convert approved game concepts into bite-sized, concrete specs covering state, controls, loop, and checks before coding.',
+    assignedAgents: ['CREATOR'],
+    enabled: true,
+    intentKeywords: [
+      'game-builder',
+      'game builder',
+      'html5 game',
+      'browser game',
+      'canvas game',
+      'crazygames',
+      'playable game',
+      'build a game',
+      'make a game',
+      'create a game',
+      'game banao',
+      'arcade game',
+      'plan',
+      'roadmap',
+      'spec',
+      'blueprint',
+    ],
+    content: `# Writing Plans (obra/superpowers · .agents/skills/writing-plans)
+
+Source: \`.agents/skills/writing-plans/SKILL.md\`
+
+## Rules for 05 CREATOR
+- Produce a crisp, self-contained build specification that \`02 BUILDER\` can execute without guessing:
+  - **Game Identity:** Exact title, genre, and target viewport (\`100vw × 100vh\`).
+  - **State Machine:** \`START → PLAYING → GAME_OVER → RESTART\` with exact reset fields.
+  - **Entities & Collisions:** Player, hazards/pickups, boundaries, and hitbox rules.
+  - **Controls & Scoring:** Keyboard + touch bindings, score increments, \`localStorage\` high score key.
+  - **Visuals & Juice:** Procedural Canvas shapes/gradients, hit/score feedback, zero external asset URLs.
+- Keep scope DRY, YAGNI, and compact enough to ship cleanly in one single-file \`index.html\`.`,
+  },
+  {
+    id: 'skill-superpowers-executing-plans',
+    name: 'executing-plans',
+    description:
+      'obra/superpowers: Execute the concept spec cleanly and completely with zero placeholders, producing runnable single-file HTML5 game code.',
+    assignedAgents: ['BUILDER'],
+    enabled: true,
+    intentKeywords: [
+      'game-builder',
+      'game builder',
+      'html5 game',
+      'browser game',
+      'canvas game',
+      'crazygames',
+      'playable game',
+      'build a game',
+      'make a game',
+      'create a game',
+      'game banao',
+      'arcade game',
+      'index.html',
+      'single-file',
+      'implement',
+      'execute',
+    ],
+    content: `# Executing Plans (obra/superpowers · .agents/skills/executing-plans)
+
+Source: \`.agents/skills/executing-plans/SKILL.md\`
+
+## Rules for 02 BUILDER
+- Follow the approved \`05 CREATOR\` plan faithfully — zero missing mechanics, zero \`TODO\` placeholders, zero half-finished stubs.
+- When generating HTML5 games, deliver one complete single-file \`index.html\`:
+  - Inline CSS + HTML + \`<canvas>\` + inline JS only.
+  - Responsive \`100vw × 100vh\` viewport (\`overflow: hidden\`, \`devicePixelRatio\` scaling on resize).
+  - Dual controls: keyboard (Arrow/WASD/Space/Enter with \`preventDefault\`) **and** mouse/touch input.
+  - Smooth 60 FPS \`requestAnimationFrame\` loop with clamped \`dt\` (\`Math.min(dt, 0.05)\`).
+  - Score + persistent high score via \`localStorage\` wrapped safely in \`try/catch\`.
+  - Zero broken external image/font/audio URLs (procedural Canvas shapes/gradients/particles only).
+  - Complete Start → Play → Game Over → Restart loop resetting every entity, timer, velocity, and score.`,
+  },
+  {
+    id: 'skill-superpowers-systematic-debugging',
+    name: 'systematic-debugging',
+    description:
+      'obra/superpowers: Root-cause-first prevention and debugging of physics, collision, restart-loop, resize, and runtime edge cases.',
+    assignedAgents: ['BUILDER'],
+    enabled: true,
+    intentKeywords: [
+      'game-builder',
+      'game builder',
+      'html5 game',
+      'browser game',
+      'canvas game',
+      'crazygames',
+      'playable game',
+      'build a game',
+      'index.html',
+      'debug',
+      'bug',
+      'error',
+      'fix',
+      'crash',
+      'broken',
+      'collision',
+      'restart',
+      'physics',
+    ],
+    content: `# Systematic Debugging (obra/superpowers · .agents/skills/systematic-debugging)
+
+Source: \`.agents/skills/systematic-debugging/SKILL.md\`
+
+## Iron Law
+No symptom patches — trace the root cause before fixing or emitting final game code.
+
+## HTML5 Game Edge-Case Sweep (02 BUILDER)
+- **Delta Time Safety:** Clamp \`dt\` so switching tabs or slow frames never tunnel entities through walls/hitboxes.
+- **Restart Cleanliness:** Ensure \`resetGame()\` clears arrays, resets player position/velocity/cooldowns, resets score, and never stacks duplicate \`requestAnimationFrame\` loops or event listeners.
+- **Boundary & Resize:** Clamp player inside canvas bounds and re-sync logical width/height cleanly on window \`resize\`.
+- **Sandbox Safety:** Guard \`localStorage\` and optional \`window.CrazyGames\` SDK calls inside \`try/catch\` so zero uncaught exceptions stop the loop.`,
+  },
+  {
+    id: 'skill-superpowers-verification-before-completion',
+    name: 'verification-before-completion',
+    description:
+      'obra/superpowers: Require concrete code evidence before approving collision logic, restart loop, responsive sizing, and CrazyGames QA.',
+    assignedAgents: ['CRITIC'],
+    enabled: true,
+    intentKeywords: [
+      'game-builder',
+      'game builder',
+      'html5 game',
+      'browser game',
+      'canvas game',
+      'crazygames',
+      'playable game',
+      'audit',
+      'qa',
+      'verify',
+      'review',
+      'check',
+      'collision',
+      'restart',
+      'score',
+      'approve',
+    ],
+    content: `# Verification Before Completion (obra/superpowers · .agents/skills/verification-before-completion)
+
+Source: \`.agents/skills/verification-before-completion/SKILL.md\`
+
+## Iron Law
+Never approve or claim "ready" without citing concrete evidence directly from the provided code.
+
+## Mandatory Game QA Gate (10 CRITIC)
+Inspect the actual HTML/JS code line by line and flag any concrete failure across:
+1. **Collision & Physics Logic:** Verify hitbox formulas, boundary clamping, clamped \`dt\`, and entity cleanup (no tunneling or off-screen leaks).
+2. **Game-Over & Restart Loop:** Confirm Restart resets score, entities, timers, velocities, and game state without duplicating \`requestAnimationFrame\` loops or listeners.
+3. **Controls & Responsiveness:** Confirm both keyboard and mouse/touch handlers exist, \`100vw × 100vh\` sizing with \`overflow: hidden\`, and resize handling.
+4. **Assets & Storage Safety:** Confirm zero broken external image/audio/font URLs and \`try/catch\` around \`localStorage\`.
+5. **CrazyGames QA Readiness:** If CrazyGames SDK v3 is enabled, verify \`crazygames-sdk-v3.js\` plus safe \`gameplayStart\`, \`gameplayStop\`, and \`requestAd\` hooks wrapped in \`try/catch\`.`,
+  },
 ]
 
 export function cloneDefaultAgentSkills(): AgentSkill[] {

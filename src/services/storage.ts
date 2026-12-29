@@ -75,7 +75,7 @@ function sanitizeAgentBrains(raw: unknown): Partial<Record<AgentRole, AgentBrain
 }
 
 const SKILLS_SEED_KEY = 'ultron.skillsSeedVersion'
-const CURRENT_SKILLS_SEED_VERSION = 'v3'
+const CURRENT_SKILLS_SEED_VERSION = 'v4'
 
 function sanitizeAgentSkills(raw: unknown): AgentSkill[] {
   // Seed defaults for brand-new or pre-skills localStorage records

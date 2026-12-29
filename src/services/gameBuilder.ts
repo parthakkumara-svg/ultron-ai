@@ -338,14 +338,15 @@ export async function runGameBuilderPipeline(
 
   const modelsUsed: GameBuilderBundle['modelsUsed'] = {}
 
-  // Step 1: 05 CREATOR — Game concept, core loop, mechanics, controls, visual theme
+  // Step 1: 05 CREATOR — Plan mechanics, controls, score loop & visual theme (brainstorming + writing-plans)
   onProgress?.({
     stepIndex: 0,
     role: 'CREATOR',
-    label: 'Designing concept & core loop',
+    label: 'Planning mechanics, controls, score loop & theme',
     status: 'running',
   })
-  const creatorPrompt = `Design a compact, addictive, CrazyGames-ready single-file HTML5 Canvas game for this request: "${cleanPrompt}".
+  const creatorPrompt = `Using brainstorming and writing-plans discipline, design a compact, addictive, CrazyGames-ready single-file HTML5 Canvas game plan for this request: "${cleanPrompt}".
+Always lock in game mechanics, keyboard + touch controls, score/high-score loop, state resets, and visual theme BEFORE coding.
 Return ONLY a single JSON block wrapped inside ${GAME_CONCEPT_START}...${GAME_CONCEPT_END} (ignore YouTube Draft formatting for this task):
 ${GAME_CONCEPT_START}
 {
@@ -372,23 +373,23 @@ ${GAME_CONCEPT_END}`
   onProgress?.({
     stepIndex: 0,
     role: 'CREATOR',
-    label: `Concept ready: ${concept.title}`,
+    label: `Plan ready: ${concept.title}`,
     status: 'done',
     modelUsed: creatorRes.modelUsed,
   })
 
-  // Step 2: 02 BUILDER — Complete self-contained single-file HTML5 game (uses configured custom Nemotron model!)
+  // Step 2: 02 BUILDER — Execute plan & sweep edge cases (executing-plans + systematic-debugging)
   onProgress?.({
     stepIndex: 1,
     role: 'BUILDER',
-    label: 'Coding single-file HTML5 game',
+    label: 'Executing single-file HTML5 game build',
     status: 'running',
   })
   const sdkInstruction = includeCrazyGamesSdk
     ? `- INCLUDE CrazyGames SDK v3: add <script src="${CRAZYGAMES_SDK_URL}"></script> in <head> and wrap safe calls to window.CrazyGames?.SDK?.game?.gameplayStart(), gameplayStop(), and window.CrazyGames?.SDK?.ad?.requestAd('midgame', { adFinished, adError }) inside try/catch blocks so the game works both on CrazyGames and offline.`
     : `- Do NOT include any external SDK script tags — keep 100% zero external network requests.`
 
-  const builderPrompt = `Build the complete, playable single-file HTML5 Canvas game:
+  const builderPrompt = `Execute the approved plan and apply systematic-debugging checks to build the complete, playable single-file HTML5 Canvas game (index.html):
 Title: ${concept.title}
 Genre: ${concept.genre}
 Core Loop: ${concept.coreLoop}
@@ -404,7 +405,7 @@ Strict requirements:
 - Responsive 100vw x 100vh viewport (overflow: hidden, resize listener, devicePixelRatio scaling).
 - Working keyboard controls (Arrow keys/WASD/Space/Enter with preventDefault on game keys) AND mouse/touch controls.
 - Score + High Score persisted safely in localStorage wrapped in try/catch.
-- Crisp Start overlay, active HUD, Game Over overlay showing Score & Best, and working instant Restart button (resets every timer, entity, velocity, and score).
+- Crisp Start overlay, active HUD, Game Over overlay showing Score & Best, and working instant Restart button (resets every timer, entity, velocity, and score without stacking loops or listeners).
 ${sdkInstruction}`
 
   const builderRes = await generateOrchestratedReply(
@@ -434,16 +435,16 @@ ${sdkInstruction}`
     modelUsed: builderRes.modelUsed,
   })
 
-  // Step 3: 10 CRITIC — QA audit for physics, collisions, game-over/restart, responsive sizing, CrazyGames readiness
+  // Step 3: 10 CRITIC — Evidence-based verification gate (verification-before-completion)
   onProgress?.({
     stepIndex: 2,
     role: 'CRITIC',
-    label: 'Auditing gameplay & CrazyGames QA',
+    label: 'Verifying collisions, restart loop & CrazyGames QA',
     status: 'running',
   })
-  const criticPrompt = `Audit this single-file HTML5 game ("${concept.title}", CrazyGames SDK: ${includeCrazyGamesSdk ? 'ENABLED' : 'OFF'}) for:
-1. Collision & physics fairness / edge cases
-2. Game-over & clean restart state reset loop
+  const criticPrompt = `Apply verification-before-completion to audit this single-file HTML5 game ("${concept.title}", CrazyGames SDK: ${includeCrazyGamesSdk ? 'ENABLED' : 'OFF'}). Cite concrete evidence from the code before approving:
+1. Collision logic & physics fairness / boundary clamping / clamped dt
+2. Game-over & clean restart loop (no stacked requestAnimationFrame or listeners)
 3. Responsive 100vw x 100vh sizing & mobile touch usability
 4. Zero broken external URLs & localStorage try/catch safety
 5. CrazyGames QA readiness${includeCrazyGamesSdk ? ' (gameplayStart/gameplayStop/requestAd hooks)' : ''}
@@ -465,7 +466,7 @@ Keep improvedVersion brief or empty — do NOT paste the entire HTML file back.`
       'CRITIC',
       signal,
       undefined,
-      'Focus strictly on actionable HTML5 game QA checks (no full file rewrite).',
+      'Focus strictly on actionable HTML5 game QA checks with concrete code evidence (no full file rewrite).',
     )
     modelsUsed.critic = criticRes.modelUsed
     const parsedCritic = parseCriticReview(criticRes.rawText)

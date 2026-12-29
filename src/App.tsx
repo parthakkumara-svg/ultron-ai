@@ -247,6 +247,15 @@ export function App() {
       {/* Live Sandboxed Playable Game Preview modal */}
       <GamePreviewModal
         game={previewGame}
+        settings={engine.settings}
+        onUpdateGameHtml={(fixedHtml) => {
+          setPreviewGame((prev) => (prev ? { ...prev, htmlCode: fixedHtml } : prev))
+          engine.pushToast({
+            kind: 'success',
+            title: 'Game Repaired by 02 BUILDER',
+            durationMs: 2600,
+          })
+        }}
         onClose={() => setPreviewGame(null)}
       />
 

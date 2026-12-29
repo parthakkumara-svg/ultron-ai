@@ -87,6 +87,279 @@ export function extractHtmlGameFromCodeBlocks(codeBlocks: BuilderCodeBlock[]): s
   return null
 }
 
+export interface GameScriptError {
+  message: string
+  line: number
+  column?: number
+  snippet?: string
+  scriptIndex: number
+}
+
+export interface GameScriptValidationResult {
+  valid: boolean
+  scriptCount: number
+  errors: GameScriptError[]
+}
+
+const SCRIPT_TAG_REGEX = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi
+
+function isInlineClassicJsScript(attrs: string): boolean {
+  if (/\bsrc\s*=/i.test(attrs)) return false
+  const typeMatch = attrs.match(/\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i)
+  if (!typeMatch) return true
+  const rawType = (typeMatch[1] ?? typeMatch[2] ?? typeMatch[3] ?? '').trim().toLowerCase()
+  if (!rawType) return true
+  return rawType === 'text/javascript' || rawType === 'application/javascript' || rawType === 'text/ecmascript'
+}
+
+function stripStrayMarkdownFences(text: string): string {
+  return text
+    .replace(/^\s*```(?:html|htm|js|javascript|css)?\s*$/gim, '')
+    .replace(/^```(?:html|htm|js|javascript|css)?\s*\n?/i, '')
+    .replace(/\n?```\s*$/i, '')
+}
+
+function decodeHtmlEntitiesForScript(code: string): string {
+  return code
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&#x27;|&#39;|&apos;/gi, "'")
+    .replace(/&quot;/gi, '"')
+    .replace(/&lt;(?!\s*\/?\s*script\b)/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&amp;/gi, '&')
+}
+
+function sanitizeInlineScriptBody(rawScript: string): string {
+  let body = stripStrayMarkdownFences(rawScript)
+
+  // Replace unescaped smart/curly quotes and invisible/line-separator chars that break JS parsing
+  body = body
+    .replace(/[\u201C\u201D\u201E\u201F\u2033]/g, '"')
+    .replace(/[\u2018\u2019\u201A\u201B\u2032]/g, "'")
+    .replace(/\u00A0/g, ' ')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/[\u2028\u2029]/g, '\n')
+
+  // Always fix HTML entities that are unambiguous JS syntax/runtime artifacts
+  // (e.g. `3 &gt; 1` parses as bitwise AND `3 & gt; 1` in JS, causing ReferenceError)
+  body = body
+    .replace(/&amp;&amp;/gi, '&&')
+    .replace(/&lt;=/gi, '<=')
+    .replace(/&gt;=/gi, '>=')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#x27;|&#39;|&apos;/gi, "'")
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/([\w)\]]\s*)&lt;(\s*[\w(["'])/gi, (m, left: string, right: string) => {
+      if (/^\s*\/?\s*script\b/i.test(right)) return m
+      return `${left}<${right}`
+    })
+    .replace(/((?:\w+|[)\]])\s*)&gt;(\s*[\w(["'])/gi, (m, left: string, right: string) => {
+      if (/script\s*$/i.test(left)) return m
+      return `${left}>${right}`
+    })
+    .replace(/(\s)&amp;(\s)/gi, '$1&$2')
+
+  // If the script still fails syntax check and contains escaped angle/amp entities, decode them carefully
+  if (hasScriptSyntaxError(body) && /&(lt|gt|amp);/i.test(body)) {
+    const decoded = decodeHtmlEntitiesForScript(body)
+    if (!hasScriptSyntaxError(decoded)) {
+      body = decoded
+    }
+  }
+
+  return body
+}
+
+function hasScriptSyntaxError(code: string): boolean {
+  try {
+    // Syntax-only parse check; never executes the script
+    new Function(code)
+    return false
+  } catch {
+    return true
+  }
+}
+
+function extractLineFromSyntaxError(err: unknown): { line: number | null; column?: number } {
+  if (!(err instanceof Error)) return { line: null }
+  const stack = err.stack ?? ''
+  // V8/Chromium wraps `new Function` bodies in 2 header lines: `(function anonymous(\n) {\n`
+  const v8Match = stack.match(/<anonymous>:(\d+):(\d+)/)
+  if (v8Match) {
+    const rawLine = Number(v8Match[1])
+    const col = Number(v8Match[2])
+    return { line: Math.max(1, rawLine - 2), column: Number.isFinite(col) ? col : undefined }
+  }
+  const ffMatch = stack.match(/Function:(\d+):(\d+)/)
+  if (ffMatch) {
+    const rawLine = Number(ffMatch[1])
+    const col = Number(ffMatch[2])
+    return { line: Math.max(1, rawLine - 2), column: Number.isFinite(col) ? col : undefined }
+  }
+  const msgLineMatch = err.message.match(/line\s+(\d+)/i)
+  if (msgLineMatch) {
+    return { line: Math.max(1, Number(msgLineMatch[1])) }
+  }
+  return { line: null }
+}
+
+/**
+ * Best-effort line locator when V8 omits line numbers from `new Function` SyntaxError stacks.
+ * Detects common LLM-generated bugs (unclosed single/double quotes, invalid tokens like `@`
+ * or `#` outside strings/comments, or stray markdown backticks).
+ */
+function findLikelySyntaxErrorLine(scriptCode: string): number {
+  const lines = scriptCode.split('\n')
+  let inBlockComment = false
+  let inTemplate = false
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]
+    let quote: "'" | '"' | null = null
+    let escaped = false
+
+    for (let j = 0; j < line.length; j += 1) {
+      const ch = line[j]
+      const next = line[j + 1]
+
+      if (inBlockComment) {
+        if (ch === '*' && next === '/') {
+          inBlockComment = false
+          j += 1
+        }
+        continue
+      }
+      if (quote) {
+        if (escaped) {
+          escaped = false
+        } else if (ch === '\\') {
+          escaped = true
+        } else if (ch === quote) {
+          quote = null
+        }
+        continue
+      }
+      if (inTemplate) {
+        if (escaped) {
+          escaped = false
+        } else if (ch === '\\') {
+          escaped = true
+        } else if (ch === '`') {
+          inTemplate = false
+        }
+        continue
+      }
+
+      if (ch === '/' && next === '/') break
+      if (ch === '/' && next === '*') {
+        inBlockComment = true
+        j += 1
+        continue
+      }
+      if (ch === "'" || ch === '"') {
+        quote = ch
+        continue
+      }
+      if (ch === '`') {
+        inTemplate = true
+        continue
+      }
+      if (ch === '@' || ch === '\\' || ch === '“' || ch === '”' || ch === '‘' || ch === '’') {
+        return i + 1
+      }
+    }
+
+    // Unclosed single/double quote at end of line (ignoring trailing line-continuation `\`)
+    if (quote && !escaped) {
+      return i + 1
+    }
+  }
+
+  return inTemplate ? lines.length : 1
+}
+
+/**
+ * Sanitizes extracted HTML5 game code before live `srcDoc` preview or `index.html` download.
+ * Strips stray markdown fences, smart quotes, invisible separators, and broken HTML entities
+ * inside inline `<script>` tags without injecting any Ultron UI or scripts.
+ */
+export function sanitizeGameHtml(rawHtml: string): string {
+  let html = stripStrayMarkdownFences(rawHtml.trim())
+  html = html.replace(/[\u200B-\u200D\uFEFF]/g, '')
+
+  html = html.replace(SCRIPT_TAG_REGEX, (fullMatch, attrs: string, content: string) => {
+    if (!isInlineClassicJsScript(attrs)) return fullMatch
+    const cleanedBody = sanitizeInlineScriptBody(content)
+    return `<script${attrs}>${cleanedBody}</script>`
+  })
+
+  return html.trim()
+}
+
+/**
+ * Performs a syntax-only validation of all inline classic JS `<script>` blocks
+ * using `new Function(scriptContent)`. Maps reported error lines back to `index.html`.
+ */
+export function validateGameScripts(htmlCode: string): GameScriptValidationResult {
+  const html = htmlCode || ''
+  const htmlLines = html.split('\n')
+  const errors: GameScriptError[] = []
+  let scriptCount = 0
+
+  SCRIPT_TAG_REGEX.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = SCRIPT_TAG_REGEX.exec(html)) !== null) {
+    const attrs = match[1] ?? ''
+    const content = match[2] ?? ''
+    if (!isInlineClassicJsScript(attrs)) continue
+    scriptCount += 1
+
+    const openTagEndOffset = match.index + match[0].indexOf('>') + 1
+    const scriptStartLine = html.slice(0, openTagEndOffset).split('\n').length
+
+    try {
+      new Function(content)
+    } catch (err) {
+      const { line: stackLine, column } = extractLineFromSyntaxError(err)
+      const relativeLine = stackLine ?? findLikelySyntaxErrorLine(content)
+      const docLine = Math.min(htmlLines.length, Math.max(1, scriptStartLine + relativeLine - 1))
+      const rawMsg = err instanceof Error ? err.message : String(err)
+      const snippet = (htmlLines[docLine - 1] ?? '').trim().slice(0, 140)
+      errors.push({
+        message: rawMsg.startsWith('SyntaxError') ? rawMsg : `SyntaxError: ${rawMsg}`,
+        line: docLine,
+        column,
+        snippet: snippet || undefined,
+        scriptIndex: scriptCount,
+      })
+    }
+  }
+
+  return {
+    valid: errors.length === 0,
+    scriptCount,
+    errors,
+  }
+}
+
+const PREVIEW_ERROR_BRIDGE_SCRIPT =
+  '<script>(function(){var s=function(k,m,l,c,e){try{parent.postMessage({source:"ultron-game-preview",kind:k,message:String(m||"Script error"),lineno:Number(l)||0,colno:Number(c)||0,stack:e&&e.stack?String(e.stack):""},"*")}catch(_){}};window.addEventListener("error",function(ev){var t=ev.target;if(t&&t.tagName==="SCRIPT"&&t.src){return}s("error",ev.message||(ev.error&&ev.error.message),ev.lineno,ev.colno,ev.error)});window.addEventListener("unhandledrejection",function(ev){var r=ev.reason;s("rejection",r&&r.message?r.message:String(r),0,0,r)})})();</script>'
+
+/**
+ * Injects a single-line runtime error bridge strictly for Ultron's live preview iframe `srcDoc`
+ * so line numbers stay aligned with `index.html`. Never used for downloaded files.
+ */
+export function buildPreviewSrcDoc(sanitizedHtml: string): string {
+  if (!sanitizedHtml.trim()) return ''
+  if (/<head[^>]*>/i.test(sanitizedHtml)) {
+    return sanitizedHtml.replace(/<head[^>]*>/i, (m) => `${m}${PREVIEW_ERROR_BRIDGE_SCRIPT}`)
+  }
+  if (/<html[^>]*>/i.test(sanitizedHtml)) {
+    return sanitizedHtml.replace(/<html[^>]*>/i, (m) => `${m}${PREVIEW_ERROR_BRIDGE_SCRIPT}`)
+  }
+  return `${PREVIEW_ERROR_BRIDGE_SCRIPT}${sanitizedHtml}`
+}
+
 /**
  * Extracts a self-contained HTML5 document from raw `02 BUILDER` output
  * (handles raw fenced ```html blocks, direct HTML, or <<BUILDER_SOLUTION>> JSON).
@@ -98,6 +371,19 @@ export function extractHtmlGameDocument(rawText: string): string {
   // 1. Prefer direct ```html ... ``` fenced block (zero JSON escaping overhead)
   const fencedHtml = input.match(/```(?:html|htm)\s*\n([\s\S]*?)```/i)
   if (fencedHtml?.[1] && /<html|<!doctype\s+html/i.test(fencedHtml[1])) {
+    if (/<\/html>/i.test(fencedHtml[1])) {
+      return ensureCompleteHtmlDocument(fencedHtml[1])
+    }
+    // If an inner backtick sequence cut the match short before </html>, widen to the final fence
+    const startIdx = input.search(/```(?:html|htm)\s*\n/i)
+    if (startIdx !== -1) {
+      const afterOpen = input.slice(startIdx).replace(/^```(?:html|htm)\s*\n/i, '')
+      const lastFence = afterOpen.lastIndexOf('```')
+      const widened = lastFence !== -1 ? afterOpen.slice(0, lastFence) : afterOpen
+      if (/<\/html>/i.test(widened)) {
+        return ensureCompleteHtmlDocument(widened)
+      }
+    }
     return ensureCompleteHtmlDocument(fencedHtml[1])
   }
 
@@ -134,7 +420,7 @@ export function extractHtmlGameDocument(rawText: string): string {
 }
 
 function ensureCompleteHtmlDocument(rawHtml: string): string {
-  let html = rawHtml.trim()
+  let html = sanitizeGameHtml(rawHtml)
   if (!/<!doctype\s+html/i.test(html) && /^<html/i.test(html)) {
     html = `<!DOCTYPE html>\n${html}`
   }
@@ -147,7 +433,7 @@ function ensureCompleteHtmlDocument(rawHtml: string): string {
     }
     html = `${html}\n</html>`
   }
-  return html
+  return sanitizeGameHtml(html)
 }
 
 /**
@@ -184,10 +470,11 @@ export function stripCrazyGamesSdkScript(htmlCode: string): string {
 }
 
 /**
- * Triggers a direct download of the generated single-file game as `index.html`.
+ * Triggers a direct download of the sanitized single-file game as `index.html`.
  */
 export function downloadGameHtml(htmlCode: string, filename = 'index.html'): void {
-  const blob = new Blob([htmlCode], { type: 'text/html;charset=utf-8' })
+  const sanitized = sanitizeGameHtml(htmlCode)
+  const blob = new Blob([sanitized], { type: 'text/html;charset=utf-8' })
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
@@ -574,5 +861,76 @@ ${GAME_METADATA_END}`
     ...(qaRawText ? { qaRawText } : {}),
     storeMetadata,
     modelsUsed,
+  }
+}
+
+export interface RepairGameOptions {
+  title: string
+  htmlCode: string
+  errorMessage: string
+  line?: number
+  snippet?: string
+  settings: UltronSettings
+  signal?: AbortSignal
+}
+
+export interface RepairGameResult {
+  htmlCode: string
+  validation: GameScriptValidationResult
+  modelUsed: string
+}
+
+/**
+ * Sends a broken HTML5 game and its exact syntax/runtime error back to `02 BUILDER`
+ * (using the user's configured NVIDIA Nemotron model + 60s timeout + 503 retry).
+ */
+export async function repairGameWithBuilder(options: RepairGameOptions): Promise<RepairGameResult> {
+  const { title, htmlCode, errorMessage, line, snippet, settings, signal } = options
+  const hasSdk = /sdk\.crazygames\.com\/crazygames-sdk-v3\.js/i.test(htmlCode)
+  const errorLocation = line && line > 0 ? `Line ${line}` : 'unknown line'
+  const snippetBlock = snippet ? `\nOffending line:\n${snippet}` : ''
+
+  const repairPrompt = `Fix the JavaScript/HTML error in this single-file HTML5 Canvas game ("${title || 'HTML5 Game'}").
+
+Error reported in sandbox (${errorLocation}):
+${errorMessage}${snippetBlock}
+
+Strict repair rules:
+- Output ONLY ONE markdown code fence starting with \`\`\`html containing the complete fixed <!DOCTYPE html> ... </html> document.
+- Use standard ASCII quotes (' and ") only — NEVER smart/curly quotes or HTML entities inside <script>.
+- Keep all existing gameplay, Canvas visuals, controls, responsive 100vw x 100vh sizing, and localStorage high-score logic working.
+- Do NOT inject any Ultron buttons, overlays, or branding.
+- ${hasSdk ? `Keep the CrazyGames SDK v3 tag (<script src="${CRAZYGAMES_SDK_URL}"></script>) intact.` : 'Do NOT add any external script tags.'}
+
+Current HTML:
+\`\`\`html
+${htmlCode}
+\`\`\``
+
+  const builderSettings = resolveGameBuilderSettings(settings)
+  const res = await generateOrchestratedReply(
+    repairPrompt,
+    [],
+    builderSettings,
+    'BUILDER',
+    signal,
+    undefined,
+    'OVERRIDE FORMAT: Return ONLY one ```html ... ``` fenced block containing the complete fixed single-file index.html game (do NOT emit <<BUILDER_SOLUTION>> JSON).',
+    { timeoutMs: GAME_BUILDER_TIMEOUT_MS, retry503Once: true },
+  )
+
+  let repairedHtml = extractHtmlGameDocument(res.rawText)
+  if (!repairedHtml) {
+    throw new Error(`02 BUILDER (${res.modelUsed}) did not return a valid repaired HTML document.`)
+  }
+  repairedHtml = hasSdk
+    ? ensureCrazyGamesSdkHooks(repairedHtml)
+    : stripCrazyGamesSdkScript(repairedHtml)
+  const validation = validateGameScripts(repairedHtml)
+
+  return {
+    htmlCode: repairedHtml,
+    validation,
+    modelUsed: res.modelUsed,
   }
 }

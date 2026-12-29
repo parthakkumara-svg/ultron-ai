@@ -715,6 +715,46 @@ Source: \`.agents/skills/ui-animation/SKILL.md\`
 - **Fast Routine UI:** Micro-feedback \`100–150ms\`; overlays/modals/drawers \`200–350ms\` with \`cubic-bezier(0.22, 1, 0.36, 1)\` (never sluggish \`ease-in\` on entrances; exit faster than enter).
 - **Interruptible & Accessible:** Prefer CSS transitions over \`@keyframes\` for repeatable toggles, gate hover motion safely for touch devices, start entrances from \`scale(0.92–0.96)\` (not \`scale(0)\`), and honor \`prefers-reduced-motion\`.`,
   },
+  {
+    id: 'skill-canvas-design',
+    name: 'canvas-design',
+    description:
+      'Original visual philosophies, static .png/.pdf art direction, posters, and CrazyGames cover/thumbnail concepts (90% visual design, 10% essential text).',
+    assignedAgents: ['CREATOR', 'MARKETER'],
+    enabled: true,
+    intentKeywords: [
+      'game-builder',
+      'game builder',
+      'html5 game',
+      'crazygames',
+      'cover image',
+      'cover art',
+      'thumbnail',
+      'poster',
+      'banner',
+      'artwork',
+      'art direction',
+      'visual philosophy',
+      'canvas-design',
+      'canvas design',
+      'png',
+      'pdf',
+      'static design',
+      'key art',
+      'store metadata',
+      'youtube',
+    ],
+    content: `# Canvas Design Skill (.agents/skills/canvas-design)
+
+Source: \`.agents/skills/canvas-design/SKILL.md\`
+
+## Rules for 05 CREATOR & 07 MARKETER
+- **90% Visual Design / 10% Essential Text:** Communicate through form, space, color, silhouette, scale, and visual tension — never clutter posters, covers, or thumbnails with paragraphs or excessive text.
+- **Original Visual Philosophy First:** Name a concise 1–2 word aesthetic direction (e.g., *Chromatic Silence*, *Brutalist Joy*, *Obsidian Kinetic*) and specify space/form, color/material, scale/rhythm, composition/balance, and hierarchy before describing the artifact.
+- **Originality (No Copying):** Create original visual concepts; never copy existing artists' work or copyrighted characters/styles.
+- **Master-Level Craftsmanship:** Frame art direction and static \`.png\`/\`.pdf\`/CrazyGames cover prompts for crisp, painstaking composition, unmistakable focal point, clean negative space, and legible 16:9 thumbnail readability even at small card sizes.
+- **CrazyGames Cover / Thumbnail Prompt Output:** Specify focal hero silhouette, dynamic lighting & palette, depth/background separation, atmospheric particles/texture, and minimal integrated title accent (or zero text when cleaner).`,
+  },
 ]
 
 export function cloneDefaultAgentSkills(): AgentSkill[] {

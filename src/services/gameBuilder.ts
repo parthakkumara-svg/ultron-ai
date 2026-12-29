@@ -486,7 +486,7 @@ ${GAME_METADATA_START}
   "title": "Store-ready game title",
   "description": "Punchy 2-4 sentence CrazyGames store description (no fake stats)",
   "howToPlay": "Clear concise desktop + mobile instructions",
-  "thumbnailPrompt": "Detailed 16:9 cover image / thumbnail generation prompt matching the visual theme",
+  "thumbnailPrompt": "Detailed 16:9 CrazyGames cover art prompt using canvas-design (original visual philosophy, 90% visual design / 10% essential text, bold silhouette, palette & lighting)",
   "tags": ["Tag1", "Tag2", "Tag3", "Tag4", "Tag5"]
 }
 ${GAME_METADATA_END}`

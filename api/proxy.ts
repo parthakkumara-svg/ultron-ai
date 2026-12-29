@@ -13,7 +13,7 @@ interface ProxyRequestBody {
 export const maxDuration = 60
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024 // 2 MiB
-const UPSTREAM_TIMEOUT_MS = 50_000
+const UPSTREAM_TIMEOUT_MS = 58_000
 
 function setCorsHeaders(res: ServerResponse): void {
   res.setHeader('Access-Control-Allow-Origin', '*')

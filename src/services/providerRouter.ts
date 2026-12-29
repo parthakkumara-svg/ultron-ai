@@ -366,7 +366,8 @@ async function callAnthropicVault(
   }
 }
 
-const CUSTOM_REASONING_TIMEOUT_MS = 45_000
+const CUSTOM_REASONING_TIMEOUT_MS = 60_000
+const RETRY_503_DELAY_MS = 1_500
 
 function isNemotronModel(model: string): boolean {
   return /nemotron/i.test(model)
@@ -377,10 +378,33 @@ function isReasoningModel(model: string): boolean {
 }
 
 function resolveVaultTimeoutMs(entry: ApiKeyVaultEntry, model: string, role: AgentRole): number {
-  if (entry.provider === 'custom' || isReasoningModel(model)) {
+  if (entry.provider === 'custom' || isReasoningModel(model) || role === 'BUILDER') {
     return CUSTOM_REASONING_TIMEOUT_MS
   }
   return role === 'CREATOR' ? 14_000 : 11_000
+}
+
+function sleepWithAbort(
+  ms: number,
+  signal?: AbortSignal,
+  provider: VaultProvider = 'custom',
+  model = '',
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new VaultProviderError('Request cancelled.', { provider, model }))
+      return
+    }
+    const timer = window.setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = () => {
+      window.clearTimeout(timer)
+      reject(new VaultProviderError('Request cancelled.', { provider, model }))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
 }
 
 function shouldDisableNemotronThinking(role: AgentRole, userPrompt: string): boolean {
@@ -526,6 +550,11 @@ async function callOpenAICompatibleVault(
   }
 }
 
+export interface VaultCallOptions {
+  timeoutMs?: number
+  retry503Once?: boolean
+}
+
 /**
  * Calls a BYOK API Key Vault entry cleanly without ever logging raw API keys.
  * Supports Gemini, Anthropic/Claude, Groq, OpenRouter, DeepSeek, and Custom OpenAI-compatible URLs.
@@ -538,6 +567,7 @@ export async function callVaultProvider(
   systemInstruction: string,
   role: AgentRole,
   signal?: AbortSignal,
+  options?: VaultCallOptions,
 ): Promise<VaultCallResult> {
   const apiKey = entry.apiKey.trim()
   if (!apiKey) {
@@ -555,13 +585,41 @@ export async function callVaultProvider(
     })
   }
 
-  const timeoutMs = resolveVaultTimeoutMs(entry, model, role)
+  const timeoutMs =
+    typeof options?.timeoutMs === 'number' && options.timeoutMs > 0
+      ? options.timeoutMs
+      : resolveVaultTimeoutMs(entry, model, role)
+  const maxAttempts = options?.retry503Once ? 2 : 1
 
-  if (entry.provider === 'gemini') {
-    return callGeminiVault(entry, model, userPrompt, history, systemInstruction, role, timeoutMs, signal)
+  const invokeOnce = (): Promise<VaultCallResult> => {
+    if (entry.provider === 'gemini') {
+      return callGeminiVault(entry, model, userPrompt, history, systemInstruction, role, timeoutMs, signal)
+    }
+    if (entry.provider === 'anthropic') {
+      return callAnthropicVault(entry, model, userPrompt, history, systemInstruction, role, timeoutMs, signal)
+    }
+    return callOpenAICompatibleVault(entry, model, userPrompt, history, systemInstruction, role, timeoutMs, signal)
   }
-  if (entry.provider === 'anthropic') {
-    return callAnthropicVault(entry, model, userPrompt, history, systemInstruction, role, timeoutMs, signal)
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return await invokeOnce()
+    } catch (err) {
+      if (signal?.aborted) throw err
+      const is503 = err instanceof VaultProviderError && err.status === 503
+      if (is503 && attempt < maxAttempts) {
+        console.info(
+          `[ULTRON Router] HTTP 503 from Vault "${entry.label}" (${model}) — retrying once in 1.5s...`,
+        )
+        await sleepWithAbort(RETRY_503_DELAY_MS, signal, entry.provider, model)
+        continue
+      }
+      throw err
+    }
   }
-  return callOpenAICompatibleVault(entry, model, userPrompt, history, systemInstruction, role, timeoutMs, signal)
+
+  throw new VaultProviderError(`Failed to reach ${entry.provider} model.`, {
+    provider: entry.provider,
+    model,
+  })
 }

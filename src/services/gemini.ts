@@ -53,6 +53,7 @@ const MODELS_CACHE_TTL_MS = 10 * 60 * 1000
 const MODELS_DISCOVERY_TIMEOUT_MS = 2500
 const FALLBACK_DELAY_MS = 120
 const RETRY_SAME_MODEL_DELAY_MS = 350
+const RETRY_503_DELAY_MS = 1500
 const MAX_FALLBACK_MODELS = 3
 
 const EXCLUDED_MODEL_TOKENS = [
@@ -91,6 +92,8 @@ export interface GeminiRequestOptions {
   skipDiscovery?: boolean
   /** HTTP status codes (e.g., [408]) that abort remaining Gemini retries immediately for fast failover. */
   fastFailStatuses?: readonly number[]
+  /** When true, wait 1.5s and retry the same model once on HTTP 503 before falling back. */
+  retry503Once?: boolean
 }
 
 export class GeminiError extends Error {
@@ -573,22 +576,49 @@ export async function generateUltronReply(
       : MAX_FALLBACK_MODELS
   const skipDiscovery = Boolean(options?.skipDiscovery)
   const fastFailSet = new Set<number>(options?.fastFailStatuses ?? [])
+  const retry503Once = Boolean(options?.retry503Once)
 
   const systemInstruction = buildSystemInstruction(settings, roleDirective)
   const contents = buildConversationContents(history, userPrompt)
   const primaryModel = GEMINI_MODELS[0]
   const attempts: GeminiAttemptFailure[] = []
 
+  const requestWithOptional503Retry = async (model: string) => {
+    let result = await requestGeminiModel(
+      model,
+      apiKey,
+      systemInstruction,
+      contents,
+      signal,
+      supportsThinkingConfig(model),
+      timeoutMs,
+    )
+    if (!result.text && result.status === 503 && retry503Once && !signal?.aborted) {
+      console.info(`[ULTRON Gemini] HTTP 503 [${model}] — retrying once in 1.5s...`)
+      onRetry?.({
+        attempt: 1,
+        maxRetries: 1,
+        delayMs: RETRY_503_DELAY_MS,
+        reason: `HTTP 503 · Retrying ${model} in 1.5s`,
+        model,
+        status: 503,
+      })
+      await sleepWithSignal(RETRY_503_DELAY_MS, signal)
+      result = await requestGeminiModel(
+        model,
+        apiKey,
+        systemInstruction,
+        contents,
+        signal,
+        supportsThinkingConfig(model),
+        timeoutMs,
+      )
+    }
+    return result
+  }
+
   // 1. Try primary model (gemini-3.5-flash-lite — fastest & most reliable)
-  const primaryResult = await requestGeminiModel(
-    primaryModel,
-    apiKey,
-    systemInstruction,
-    contents,
-    signal,
-    supportsThinkingConfig(primaryModel),
-    timeoutMs,
-  )
+  const primaryResult = await requestWithOptional503Retry(primaryModel)
   if (primaryResult.text) {
     return { rawText: primaryResult.text, modelUsed: primaryModel }
   }
@@ -640,15 +670,7 @@ export async function generateUltronReply(
 
     await sleepWithSignal(delayMs, signal)
 
-    const result = await requestGeminiModel(
-      model,
-      apiKey,
-      systemInstruction,
-      contents,
-      signal,
-      supportsThinkingConfig(model),
-      timeoutMs,
-    )
+    const result = await requestWithOptional503Retry(model)
     if (result.text) {
       if (model !== primaryModel) {
         console.info(`[ULTRON Gemini] Succeeded using fallback model: ${model}`)

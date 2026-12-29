@@ -296,6 +296,15 @@ export function buildCombinedSystemPrompt(
   return sections.join('\n\n')
 }
 
+export interface OrchestratorRequestOptions {
+  /** Override per-provider request timeout (ms), e.g., 60_000 for Game Builder code generation. */
+  timeoutMs?: number
+  /** When true, retry once after 1.5s on HTTP 503 before falling back to the next provider. */
+  retry503Once?: boolean
+}
+
+const BUILDER_TIMEOUT_MS = 60_000
+
 /**
  * Unified Multi-Engine 12-Agent Request Router:
  * 1. If the active agent role has a BYOK Vault key assigned in Settings → Agent Brains,
@@ -312,10 +321,19 @@ export async function generateOrchestratedReply(
   signal?: AbortSignal,
   onRetry?: GeminiRetryHandler,
   extraContext?: string,
+  options?: OrchestratorRequestOptions,
 ): Promise<OrchestratedReplyResult> {
   const groqKey = resolveGroqApiKey(settings)
   const hasGeminiKey = settings.geminiApiKey.trim().length > 0
   const meta = AGENT_REGISTRY[role] ?? AGENT_REGISTRY.GENERAL
+  const effectiveTimeoutMs =
+    typeof options?.timeoutMs === 'number' && options.timeoutMs > 0
+      ? options.timeoutMs
+      : role === 'BUILDER'
+        ? BUILDER_TIMEOUT_MS
+        : undefined
+  const effectiveRetry503 = options?.retry503Once ?? role === 'BUILDER'
+
   const activeSkills = getActiveSkillsForAgent(settings.agentSkills, role, userPrompt)
   const skillsContext = buildActiveSkillsContext(settings.agentSkills, role, userPrompt)
   if (activeSkills.length > 0) {
@@ -348,6 +366,9 @@ export async function generateOrchestratedReply(
           fullSystemForProvider,
           role,
           signal,
+          effectiveTimeoutMs || effectiveRetry503
+            ? { timeoutMs: effectiveTimeoutMs, retry503Once: effectiveRetry503 }
+            : undefined,
         )
         return {
           rawText: vaultRes.rawText,
@@ -380,6 +401,10 @@ export async function generateOrchestratedReply(
 
   // Step 2: Default pipeline (GENERAL fast Groq lane if configured, else Gemini → Groq failover)
   let groqAttempted = false
+  const groqOptions =
+    effectiveTimeoutMs || effectiveRetry503
+      ? { timeoutMs: effectiveTimeoutMs, retry503Once: effectiveRetry503 }
+      : undefined
   const preferGroqFirst = Boolean(groqKey) && (role === 'GENERAL' || !hasGeminiKey)
   if (preferGroqFirst) {
     groqAttempted = true
@@ -390,6 +415,8 @@ export async function generateOrchestratedReply(
       groqKey,
       role,
       signal,
+      false,
+      groqOptions,
     )
     if (groqRes) {
       return {
@@ -405,7 +432,16 @@ export async function generateOrchestratedReply(
   }
 
   const useFastGroqFailover = Boolean(groqKey) && !groqAttempted && FAST_GROQ_FAILOVER_ROLES.has(role)
-  const geminiOptions = useFastGroqFailover ? GROQ_FAST_FAILOVER_GEMINI_OPTIONS : undefined
+  const geminiOptions: GeminiRequestOptions | undefined =
+    effectiveTimeoutMs || effectiveRetry503
+      ? {
+          ...(useFastGroqFailover ? GROQ_FAST_FAILOVER_GEMINI_OPTIONS : {}),
+          ...(effectiveTimeoutMs ? { timeoutMs: effectiveTimeoutMs } : {}),
+          ...(effectiveRetry503 ? { retry503Once: true } : {}),
+        }
+      : useFastGroqFailover
+        ? GROQ_FAST_FAILOVER_GEMINI_OPTIONS
+        : undefined
 
   try {
     const geminiRes = await generateUltronReply(
@@ -471,6 +507,7 @@ export async function generateOrchestratedReply(
         role,
         signal,
         true,
+        groqOptions,
       )
       if (groqFallback) {
         console.info(

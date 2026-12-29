@@ -288,6 +288,46 @@ export function formatGameBuilderSummaryText(bundle: GameBuilderBundle): string 
   return lines.join('\n')
 }
 
+const GAME_BUILDER_TIMEOUT_MS = 60_000
+const DEFAULT_NEMOTRON_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b'
+
+function resolveGameBuilderSettings(settings: UltronSettings): UltronSettings {
+  const assigned = settings.agentBrains?.BUILDER
+  if (assigned?.vaultEntryId) {
+    const existing = settings.apiKeyVault?.find((e) => e.id === assigned.vaultEntryId)
+    if (existing && existing.apiKey.trim().length > 0) {
+      return settings
+    }
+  }
+
+  // Fallback discovery: if a user has a configured NVIDIA/Nemotron Vault key without
+  // explicitly assigning it to 02 BUILDER, prioritize it for single-file HTML5 generation.
+  const nvidiaEntry = settings.apiKeyVault?.find(
+    (entry) =>
+      entry.apiKey.trim().length > 0 &&
+      (/nemotron/i.test(entry.defaultModel ?? '') ||
+        /integrate\.api\.nvidia\.com/i.test(entry.baseUrl ?? '') ||
+        /nvidia|nivida/i.test(entry.label ?? '')),
+  )
+  if (!nvidiaEntry) return settings
+
+  const model =
+    nvidiaEntry.defaultModel?.trim() || assigned?.model?.trim() || DEFAULT_NEMOTRON_MODEL
+  console.info(
+    `[ULTRON GameBuilder] Auto-routing 02 BUILDER to Vault "${nvidiaEntry.label}" (${model}) via /api/proxy`,
+  )
+  return {
+    ...settings,
+    agentBrains: {
+      ...(settings.agentBrains ?? {}),
+      BUILDER: {
+        vaultEntryId: nvidiaEntry.id,
+        model,
+      },
+    },
+  }
+}
+
 export interface RunGameBuilderOptions {
   prompt: string
   includeCrazyGamesSdk: boolean
@@ -383,14 +423,16 @@ Strict requirements:
 - Distinctive Start screen, active HUD, and Game Over overlay with instant Restart button (animate UI only via transform/opacity, never transition: all or layout-thrashing properties; reset every timer, entity, velocity, and score without stacking loops or listeners).
 ${sdkInstruction}`
 
+  const builderSettings = resolveGameBuilderSettings(settings)
   const builderRes = await generateOrchestratedReply(
     builderPrompt,
     [],
-    settings,
+    builderSettings,
     'BUILDER',
     signal,
     undefined,
     'OVERRIDE FORMAT: Return ONLY one ```html ... ``` fenced block containing the complete self-contained index.html game (do NOT emit <<BUILDER_SOLUTION>> JSON).',
+    { timeoutMs: GAME_BUILDER_TIMEOUT_MS, retry503Once: true },
   )
   modelsUsed.builder = builderRes.modelUsed
   let htmlCode = extractHtmlGameDocument(builderRes.rawText)

@@ -343,11 +343,12 @@ export function validateGameScripts(htmlCode: string): GameScriptValidationResul
 }
 
 const PREVIEW_ERROR_BRIDGE_SCRIPT =
-  '<script>(function(){var s=function(k,m,l,c,e){try{parent.postMessage({source:"ultron-game-preview",kind:k,message:String(m||"Script error"),lineno:Number(l)||0,colno:Number(c)||0,stack:e&&e.stack?String(e.stack):""},"*")}catch(_){}};window.addEventListener("error",function(ev){var t=ev.target;if(t&&t.tagName==="SCRIPT"&&t.src){return}s("error",ev.message||(ev.error&&ev.error.message),ev.lineno,ev.colno,ev.error)});window.addEventListener("unhandledrejection",function(ev){var r=ev.reason;s("rejection",r&&r.message?r.message:String(r),0,0,r)})})();</script>'
+  '<script>(function(){var reported=false;var lastKey="";var send=function(k,m,l,c,e){try{var msg=String(m||"Script error");var key=k+"|"+msg+"|"+(Number(l)||0);if(key===lastKey&&k!=="blank-canvas")return;lastKey=key;if(k!=="blank-canvas")reported=true;parent.postMessage({source:"ultron-game-preview",kind:k,message:msg,lineno:Number(l)||0,colno:Number(c)||0,stack:e&&e.stack?String(e.stack):""},"*")}catch(_){}};var prevOnError=window.onerror;window.onerror=function(m,u,l,c,e){send("error",m||(e&&e.message),l,c,e);return typeof prevOnError==="function"?prevOnError.apply(this,arguments):false};window.addEventListener("error",function(ev){var t=ev.target;if(t&&t.tagName==="SCRIPT"&&t.src){return}send("error",ev.message||(ev.error&&ev.error.message),ev.lineno,ev.colno,ev.error)});window.addEventListener("unhandledrejection",function(ev){var r=ev.reason;send("rejection",r&&r.message?r.message:String(r),0,0,r)});var origCE=console.error;if(typeof origCE==="function"){console.error=function(){try{if(!reported){var parts=[];for(var i=0;i<arguments.length;i++){var a=arguments[i];parts.push(a&&a.message?a.message:String(a))}var txt=parts.join(" ").trim();if(txt&&!/crazygames/i.test(txt)){send("console-error",txt,0,0,null)}}}catch(_){}return origCE.apply(console,arguments)}};var checkCanvas=function(){if(reported)return;try{var list=document.querySelectorAll("canvas");if(!list||!list.length){send("blank-canvas","No <canvas> element found after launch.",0,0,null);return}var best=list[0];var bestArea=0;for(var i=0;i<list.length;i++){var r=list[i].getBoundingClientRect();var area=r.width*r.height;if(area>bestArea){bestArea=area;best=list[i]}}var rect=best.getBoundingClientRect();if(best.width===0||best.height===0||rect.width<10||rect.height<10){send("blank-canvas","Canvas has zero rendered size ("+best.width+"x"+best.height+" buffer, "+Math.round(rect.width)+"x"+Math.round(rect.height)+" CSS). Check resize/CSS sizing.",0,0,null);return}if(!best.getContext)return;var ctx2d=null;try{ctx2d=best.getContext("2d")}catch(_){}if(!ctx2d)return;var probe=document.createElement("canvas");probe.width=32;probe.height=18;var pctx=probe.getContext("2d");if(!pctx)return;pctx.drawImage(best,0,0,32,18);var px=pctx.getImageData(0,0,32,18).data;var hasVisible=false;for(var p=0;p<px.length;p+=4){if(px[p+3]>8&&(px[p]>6||px[p+1]>6||px[p+2]>6)){hasVisible=true;break}}if(!hasVisible){send("blank-canvas","Canvas appears blank/black ("+best.width+"x"+best.height+" buffer, "+Math.round(rect.width)+"x"+Math.round(rect.height)+" CSS) — no visible graphics drawn after launch.",0,0,null)}}catch(_){}};var schedule=function(){setTimeout(checkCanvas,1800)};if(document.readyState==="complete"){schedule()}else{window.addEventListener("load",schedule,{once:true})}})();</script>'
 
 /**
- * Injects a single-line runtime error bridge strictly for Ultron's live preview iframe `srcDoc`
- * so line numbers stay aligned with `index.html`. Never used for downloaded files.
+ * Injects a single-line runtime error & non-empty canvas check bridge strictly for
+ * Ultron's live preview iframe `srcDoc` so line numbers stay aligned with `index.html`.
+ * Never included in downloaded files.
  */
 export function buildPreviewSrcDoc(sanitizedHtml: string): string {
   if (!sanitizedHtml.trim()) return ''
@@ -890,6 +891,11 @@ export async function repairGameWithBuilder(options: RepairGameOptions): Promise
   const errorLocation = line && line > 0 ? `Line ${line}` : 'unknown line'
   const snippetBlock = snippet ? `\nOffending line:\n${snippet}` : ''
 
+  const isBlankCanvas = /blank|black|zero rendered size|no <canvas>/i.test(errorMessage)
+  const blankCanvasGuidance = isBlankCanvas
+    ? `\n- Because the canvas rendered blank/black, explicitly verify: (1) <canvas> is sized 100vw x 100vh with resize() called immediately on load before the first frame, (2) canvas.getContext('2d') is valid and never returns null, (3) requestAnimationFrame starts immediately on load so visible neon/procedural graphics paint on frame 1 (even on the start screen), (4) no uninitialized variables, NaN coordinates, or silent try/catch blocks swallow draw errors.`
+    : ''
+
   const repairPrompt = `Fix the JavaScript/HTML error in this single-file HTML5 Canvas game ("${title || 'HTML5 Game'}").
 
 Error reported in sandbox (${errorLocation}):
@@ -899,7 +905,7 @@ Strict repair rules:
 - Output ONLY ONE markdown code fence starting with \`\`\`html containing the complete fixed <!DOCTYPE html> ... </html> document.
 - Use standard ASCII quotes (' and ") only — NEVER smart/curly quotes or HTML entities inside <script>.
 - Keep all existing gameplay, Canvas visuals, controls, responsive 100vw x 100vh sizing, and localStorage high-score logic working.
-- Do NOT inject any Ultron buttons, overlays, or branding.
+- Do NOT inject any Ultron buttons, overlays, or branding.${blankCanvasGuidance}
 - ${hasSdk ? `Keep the CrazyGames SDK v3 tag (<script src="${CRAZYGAMES_SDK_URL}"></script>) intact.` : 'Do NOT add any external script tags.'}
 
 Current HTML:

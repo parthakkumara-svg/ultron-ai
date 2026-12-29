@@ -19,12 +19,14 @@ import {
 } from '../services/gameBuilder'
 import type { UltronSettings } from '../types/ultron'
 
+type RuntimePreviewErrorKind = 'error' | 'rejection' | 'console-error' | 'blank-canvas'
+
 interface RuntimePreviewError {
   message: string
   line: number
   column?: number
   snippet?: string
-  kind: 'error' | 'rejection'
+  kind: RuntimePreviewErrorKind
 }
 
 interface GamePreviewModalProps {
@@ -80,21 +82,35 @@ const GamePreviewInner: React.FC<GamePreviewInnerProps> = ({
       } | null
       if (!data || data.source !== 'ultron-game-preview') return
 
+      const rawKind = data.kind
+      const kind: RuntimePreviewErrorKind =
+        rawKind === 'rejection'
+          ? 'rejection'
+          : rawKind === 'console-error'
+            ? 'console-error'
+            : rawKind === 'blank-canvas'
+              ? 'blank-canvas'
+              : 'error'
+
       const rawLine = typeof data.lineno === 'number' && data.lineno > 0 ? data.lineno : 0
       const rawCol = typeof data.colno === 'number' && data.colno > 0 ? data.colno : undefined
       const snippet =
         rawLine > 0 && rawLine <= htmlLines.length
           ? htmlLines[rawLine - 1]?.trim().slice(0, 160) || undefined
           : undefined
+      const message =
+        typeof data.message === 'string' && data.message.trim()
+          ? data.message.trim()
+          : 'Runtime script error'
 
-      setDismissedRuntime(false)
-      setRuntimeError({
-        kind: data.kind === 'rejection' ? 'rejection' : 'error',
-        message: typeof data.message === 'string' && data.message.trim() ? data.message.trim() : 'Runtime script error',
-        line: rawLine,
-        column: rawCol,
-        snippet,
+      setRuntimeError((prev) => {
+        // Real JS errors always take priority over blank-canvas warnings
+        if (prev && prev.kind !== 'blank-canvas' && kind === 'blank-canvas') {
+          return prev
+        }
+        return { kind, message, line: rawLine, column: rawCol, snippet }
       })
+      setDismissedRuntime(false)
     }
 
     window.addEventListener('message', handleMessage)
@@ -114,6 +130,7 @@ const GamePreviewInner: React.FC<GamePreviewInnerProps> = ({
       const first = validation.errors[0]
       return {
         label: 'Syntax Error',
+        isWarning: false,
         message: first.message,
         line: first.line,
         column: first.column,
@@ -121,8 +138,17 @@ const GamePreviewInner: React.FC<GamePreviewInnerProps> = ({
       }
     }
     if (runtimeError && !dismissedRuntime) {
+      const label =
+        runtimeError.kind === 'rejection'
+          ? 'Unhandled Promise Error'
+          : runtimeError.kind === 'console-error'
+            ? 'Console Error'
+            : runtimeError.kind === 'blank-canvas'
+              ? 'Blank Canvas Warning'
+              : 'Runtime Error'
       return {
-        label: runtimeError.kind === 'rejection' ? 'Unhandled Promise Error' : 'Runtime Error',
+        label,
+        isWarning: runtimeError.kind === 'blank-canvas',
         message: runtimeError.message,
         line: runtimeError.line,
         column: runtimeError.column,
@@ -198,14 +224,20 @@ const GamePreviewInner: React.FC<GamePreviewInnerProps> = ({
             >
               {title || 'HTML5 Game Preview'}
             </h2>
-            {validation.valid ? (
-              <span className="hidden rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 font-mono text-[8.5px] font-semibold text-emerald-200 sm:inline-flex">
-                Live Sandbox
+            {activeError ? (
+              <span
+                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[8.5px] font-semibold ${
+                  activeError.isWarning
+                    ? 'border-amber-400/45 bg-amber-500/20 text-amber-100'
+                    : 'border-rose-400/45 bg-rose-500/20 text-rose-100'
+                }`}
+              >
+                <AlertTriangle className="h-2.5 w-2.5" />
+                {activeError.label}
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1 rounded-full border border-rose-400/45 bg-rose-500/20 px-2 py-0.5 font-mono text-[8.5px] font-semibold text-rose-100">
-                <AlertTriangle className="h-2.5 w-2.5" />
-                Syntax Error
+              <span className="hidden rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 font-mono text-[8.5px] font-semibold text-emerald-200 sm:inline-flex">
+                Live Sandbox
               </span>
             )}
             {repairedByModel && (
@@ -366,12 +398,26 @@ const GamePreviewInner: React.FC<GamePreviewInnerProps> = ({
               />
 
               {activeError && (
-                <div className="pointer-events-auto absolute right-3 bottom-3 left-3 z-20 mx-auto max-w-3xl rounded-xl border border-rose-500/55 bg-[#140509]/95 p-3 shadow-[0_0_32px_rgba(244,63,94,0.28)] backdrop-blur-md">
+                <div
+                  className={`pointer-events-auto absolute right-3 bottom-3 left-3 z-20 mx-auto max-w-3xl rounded-xl border p-3 backdrop-blur-md ${
+                    activeError.isWarning
+                      ? 'border-amber-400/55 bg-[#140e04]/95 shadow-[0_0_32px_rgba(245,158,11,0.25)]'
+                      : 'border-rose-500/55 bg-[#140509]/95 shadow-[0_0_32px_rgba(244,63,94,0.28)]'
+                  }`}
+                >
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="flex min-w-0 flex-1 items-start gap-2">
-                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                      <AlertTriangle
+                        className={`mt-0.5 h-4 w-4 shrink-0 ${
+                          activeError.isWarning ? 'text-amber-300' : 'text-rose-400'
+                        }`}
+                      />
                       <div className="min-w-0 flex-1">
-                        <div className="font-mono text-[10px] font-semibold tracking-[0.1em] text-rose-200 uppercase">
+                        <div
+                          className={`font-mono text-[10px] font-semibold tracking-[0.1em] uppercase ${
+                            activeError.isWarning ? 'text-amber-200' : 'text-rose-200'
+                          }`}
+                        >
                           {activeError.label}
                           {activeError.line > 0
                             ? ` · about:srcdoc:${activeError.line}${activeError.column ? `:${activeError.column}` : ''}`
@@ -439,7 +485,7 @@ const GamePreviewInner: React.FC<GamePreviewInnerProps> = ({
         {/* Compact Footer Hint */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-[#080305] px-4 py-1.5 font-mono text-[9.5px] text-white/45">
           <span>Click inside the game canvas to focus keyboard controls · Touch/mouse supported</span>
-          <span>Esc to close · Syntax-checked &amp; sanitized</span>
+          <span>Esc to close · Syntax, runtime &amp; canvas checked</span>
         </div>
       </div>
     </div>

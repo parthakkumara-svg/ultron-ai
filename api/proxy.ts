@@ -47,7 +47,8 @@ function isBlockedHostname(hostname: string): boolean {
 }
 
 /**
- * Validates that targetUrl uses HTTPS (non-private host) and ensures it targets `/chat/completions`.
+ * Validates that targetUrl uses HTTPS (non-private host) and ensures it targets `/chat/completions`
+ * without duplicate `/v1/v1` or missing `/v1` on NVIDIA NIM.
  */
 export function normalizeProxyTargetUrl(raw: unknown): string | null {
   if (typeof raw !== 'string') return null
@@ -65,7 +66,19 @@ export function normalizeProxyTargetUrl(raw: unknown): string | null {
   if (parsed.username || parsed.password) return null
   if (isBlockedHostname(parsed.hostname)) return null
 
-  const cleanPath = parsed.pathname.replace(/\/+$/, '')
+  let cleanPath = parsed.pathname.replace(/\/{2,}/g, '/').replace(/\/+$/, '')
+  // Collapse accidental duplicate /v1/v1 segments
+  cleanPath = cleanPath.replace(/(?:\/v1){2,}(?=\/|$)/gi, '/v1')
+
+  // Ensure NVIDIA NIM root or /chat/completions always includes /v1
+  if (parsed.hostname.toLowerCase() === 'integrate.api.nvidia.com') {
+    if (!cleanPath || cleanPath === '/') {
+      cleanPath = '/v1'
+    } else if (/^\/chat\/completions$/i.test(cleanPath)) {
+      cleanPath = '/v1/chat/completions'
+    }
+  }
+
   parsed.pathname = /\/chat\/completions$/i.test(cleanPath)
     ? cleanPath
     : `${cleanPath}/chat/completions`
@@ -212,21 +225,55 @@ export default async function handler(req: ApiRequest, res: ServerResponse): Pro
     const upstreamText = await upstream.text()
     try {
       const upstreamJson = JSON.parse(upstreamText) as unknown
+      if (!upstream.ok) {
+        const snippet = upstreamText.replace(/\s+/g, ' ').trim().slice(0, 400)
+        console.warn('[api/proxy] Upstream non-2xx', {
+          status: upstream.status,
+          upstreamUrl: targetUrl,
+          body: snippet,
+        })
+        if (upstreamJson && typeof upstreamJson === 'object' && !Array.isArray(upstreamJson)) {
+          sendJson(res, upstream.status, {
+            ...(upstreamJson as Record<string, unknown>),
+            upstreamUrl: targetUrl,
+          })
+          return
+        }
+        sendJson(res, upstream.status, {
+          error: { message: snippet || `Upstream returned HTTP ${upstream.status}` },
+          upstreamUrl: targetUrl,
+        })
+        return
+      }
       sendJson(res, upstream.status, upstreamJson)
     } catch {
-      const snippet = upstreamText.replace(/\s+/g, ' ').trim().slice(0, 240)
+      const snippet = upstreamText.replace(/\s+/g, ' ').trim().slice(0, 400)
+      if (!upstream.ok) {
+        console.warn('[api/proxy] Upstream non-2xx (non-JSON)', {
+          status: upstream.status,
+          upstreamUrl: targetUrl,
+          body: snippet,
+        })
+      }
       sendJson(res, upstream.status, {
         error: { message: snippet || `Upstream returned HTTP ${upstream.status}` },
+        upstreamUrl: targetUrl,
       })
     }
   } catch (err) {
     if (controller.signal.aborted) {
-      sendJson(res, 504, { error: { message: 'Upstream endpoint timed out.' } })
+      console.warn('[api/proxy] Upstream timeout', { upstreamUrl: targetUrl, timeoutMs: UPSTREAM_TIMEOUT_MS })
+      sendJson(res, 504, {
+        error: { message: `Upstream endpoint timed out after ${Math.round(UPSTREAM_TIMEOUT_MS / 1000)}s.` },
+        upstreamUrl: targetUrl,
+      })
       return
     }
     const errName = err instanceof Error ? err.name : 'FetchError'
+    console.warn('[api/proxy] Upstream fetch error', { upstreamUrl: targetUrl, errName })
     sendJson(res, 502, {
       error: { message: `Failed to reach upstream endpoint (${errName}).` },
+      upstreamUrl: targetUrl,
     })
   } finally {
     clearTimeout(timer)

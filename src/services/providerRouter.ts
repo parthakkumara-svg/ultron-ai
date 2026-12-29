@@ -39,8 +39,25 @@ export function resolveOpenAIChatEndpoint(entry: ApiKeyVaultEntry): string | nul
   const rawBase = entry.baseUrl?.trim() || meta.defaultBaseUrl
   const safeBase = isSafeHttpBaseUrl(rawBase)
   if (!safeBase) return null
-  if (/\/chat\/completions$/i.test(safeBase)) return safeBase
-  return `${safeBase}/chat/completions`
+
+  try {
+    const parsed = new URL(safeBase)
+    let cleanPath = parsed.pathname.replace(/\/{2,}/g, '/').replace(/\/+$/, '')
+    cleanPath = cleanPath.replace(/(?:\/v1){2,}(?=\/|$)/gi, '/v1')
+    if (parsed.hostname.toLowerCase() === 'integrate.api.nvidia.com') {
+      if (!cleanPath || cleanPath === '/') {
+        cleanPath = '/v1'
+      } else if (/^\/chat\/completions$/i.test(cleanPath)) {
+        cleanPath = '/v1/chat/completions'
+      }
+    }
+    parsed.pathname = /\/chat\/completions$/i.test(cleanPath)
+      ? cleanPath
+      : `${cleanPath}/chat/completions`
+    return parsed.toString()
+  } catch {
+    return null
+  }
 }
 
 export function resolveVaultModel(entry: ApiKeyVaultEntry, overrideModel?: string): string {
@@ -151,16 +168,37 @@ async function fetchJsonWithTimeout(
 
 function extractApiErrorMessage(rawText: string, status: number): string {
   try {
-    const parsed = JSON.parse(rawText) as { error?: { message?: string } | string; message?: string }
-    if (typeof parsed.error === 'string' && parsed.error.trim()) return parsed.error.trim().slice(0, 140)
-    if (parsed.error && typeof parsed.error === 'object' && typeof parsed.error.message === 'string') {
-      return parsed.error.message.trim().slice(0, 140)
+    const parsed = JSON.parse(rawText) as {
+      error?: { message?: string } | string
+      message?: string
+      detail?: string
+      title?: string
+      upstreamUrl?: string
     }
-    if (typeof parsed.message === 'string' && parsed.message.trim()) return parsed.message.trim().slice(0, 140)
+    const upstreamSuffix =
+      typeof parsed.upstreamUrl === 'string' && parsed.upstreamUrl.trim()
+        ? ` [upstream: ${parsed.upstreamUrl.trim()}]`
+        : ''
+    if (typeof parsed.error === 'string' && parsed.error.trim()) {
+      return `${parsed.error.trim().slice(0, 160)}${upstreamSuffix}`
+    }
+    if (parsed.error && typeof parsed.error === 'object' && typeof parsed.error.message === 'string') {
+      return `${parsed.error.message.trim().slice(0, 160)}${upstreamSuffix}`
+    }
+    if (typeof parsed.detail === 'string' && parsed.detail.trim()) {
+      const titlePrefix = typeof parsed.title === 'string' && parsed.title.trim() ? `${parsed.title.trim()}: ` : ''
+      return `${titlePrefix}${parsed.detail.trim()}`.slice(0, 200) + upstreamSuffix
+    }
+    if (typeof parsed.message === 'string' && parsed.message.trim()) {
+      return `${parsed.message.trim().slice(0, 160)}${upstreamSuffix}`
+    }
+    if (typeof parsed.title === 'string' && parsed.title.trim()) {
+      return `${parsed.title.trim().slice(0, 160)}${upstreamSuffix}`
+    }
   } catch {
     // Non-JSON body
   }
-  const clean = rawText.replace(/\s+/g, ' ').trim().slice(0, 120)
+  const clean = rawText.replace(/\s+/g, ' ').trim().slice(0, 160)
   return clean || `HTTP ${status}`
 }
 

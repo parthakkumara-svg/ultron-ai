@@ -237,6 +237,39 @@ export interface SalesOutreach {
   spokenSummary?: string
 }
 
+export interface GameBuilderConcept {
+  title: string
+  genre: string
+  coreLoop: string
+  mechanics: string[]
+  controls: string
+  visualTheme: string
+}
+
+export interface GameBuilderMetadata {
+  title: string
+  description: string
+  howToPlay: string
+  thumbnailPrompt: string
+  tags: string[]
+}
+
+export interface GameBuilderBundle {
+  prompt: string
+  crazyGamesSdk: boolean
+  concept: GameBuilderConcept
+  htmlCode: string
+  qaReview: CriticReview | null
+  qaRawText?: string
+  storeMetadata: GameBuilderMetadata
+  modelsUsed: {
+    creator?: string
+    builder?: string
+    critic?: string
+    marketer?: string
+  }
+}
+
 export interface ActionResultData {
   kind:
     | 'calendar_events'
@@ -254,6 +287,7 @@ export interface ActionResultData {
     | 'trader_brief'
     | 'marketer_campaign'
     | 'sales_outreach'
+    | 'game_builder'
   events?: GoogleCalendarEventItem[]
   createdEvent?: GoogleCalendarEventItem
   channel?: YouTubeChannelStats
@@ -269,6 +303,7 @@ export interface ActionResultData {
   traderBrief?: TraderBrief
   marketerCampaign?: MarketerCampaign
   salesOutreach?: SalesOutreach
+  gameBuilder?: GameBuilderBundle
 }
 
 export type BrowserTarget = 'chrome' | 'edge' | 'firefox' | 'brave'

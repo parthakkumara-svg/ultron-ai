@@ -16,7 +16,9 @@ import {
   X,
 } from 'lucide-react'
 import { getAgentBadgeClass } from '../constants/agents'
+import { isGameBuilderIntent } from '../services/gameBuilder'
 import { CreatorDraftCard } from './CreatorDraftCard'
+import { GameBuilderCard } from './GameBuilderCard'
 import {
   ArchitectPlanCard,
   BuilderSolutionCard,
@@ -84,6 +86,8 @@ interface MemoryDrawerProps {
   onSavePlanToNotes: (plan: ArchitectPlan) => void
   onSaveBriefToNotes: (brief: TraderBrief) => void
   onOpenFfmpegEditor?: (draft: CreatorDraft) => void
+  onPlayGame?: (htmlCode: string, title: string) => void
+  onOpenGameBuilder?: (initialPrompt: string) => void
   onToggleNote: (id: string) => void
   onDeleteNote: (id: string) => void
   onClearNotes: (filter: 'all' | 'completed') => void
@@ -138,6 +142,8 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
   onSavePlanToNotes,
   onSaveBriefToNotes,
   onOpenFfmpegEditor,
+  onPlayGame,
+  onOpenGameBuilder,
   onToggleNote,
   onDeleteNote,
   onClearNotes,
@@ -164,6 +170,11 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
     e.preventDefault()
     const trimmed = draft.trim()
     if (!trimmed) return
+    if (onOpenGameBuilder && isGameBuilderIntent(trimmed)) {
+      onOpenGameBuilder(trimmed)
+      setDraft('')
+      return
+    }
     onSendText(trimmed)
     setDraft('')
   }
@@ -402,25 +413,28 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
                   const isBriefSaved = traderBrief
                     ? notes.some((n) => n.text.startsWith(getTraderNoteHeader(traderBrief.marketSummary)))
                     : false
-                  const replayText = creatorDraft
-                    ? buildCreatorSpokenSummary(creatorDraft, isDraftSaved, languageMode)
-                    : architectPlan
-                      ? buildArchitectSpokenSummary(architectPlan, languageMode)
-                      : builderSolution
-                        ? buildBuilderSpokenSummary(builderSolution, languageMode)
-                        : criticReview
-                          ? buildCriticSpokenSummary(criticReview, languageMode)
-                          : evolverUpgrade
-                            ? buildEvolverSpokenSummary(evolverUpgrade, languageMode)
-                            : traderBrief
-                              ? buildTraderSpokenSummary(traderBrief, languageMode)
-                              : marketerCampaign
-                                ? buildMarketerSpokenSummary(marketerCampaign, languageMode)
-                                : salesOutreach
-                                  ? buildSalesSpokenSummary(salesOutreach, languageMode)
-                                  : msg.agentRole === 'RESEARCHER' && msg.resultData?.kind === 'web_sources'
-                                    ? stripUrlsForSpeech(msg.text)
-                                    : msg.text
+                  const gameBuilderBundle = !isUser ? (msg.resultData?.gameBuilder ?? null) : null
+                  const replayText = gameBuilderBundle
+                    ? `Game ${gameBuilderBundle.storeMetadata.title} is ready to play and download as index.html.`
+                    : creatorDraft
+                      ? buildCreatorSpokenSummary(creatorDraft, isDraftSaved, languageMode)
+                      : architectPlan
+                        ? buildArchitectSpokenSummary(architectPlan, languageMode)
+                        : builderSolution
+                          ? buildBuilderSpokenSummary(builderSolution, languageMode)
+                          : criticReview
+                            ? buildCriticSpokenSummary(criticReview, languageMode)
+                            : evolverUpgrade
+                              ? buildEvolverSpokenSummary(evolverUpgrade, languageMode)
+                              : traderBrief
+                                ? buildTraderSpokenSummary(traderBrief, languageMode)
+                                : marketerCampaign
+                                  ? buildMarketerSpokenSummary(marketerCampaign, languageMode)
+                                  : salesOutreach
+                                    ? buildSalesSpokenSummary(salesOutreach, languageMode)
+                                    : msg.agentRole === 'RESEARCHER' && msg.resultData?.kind === 'web_sources'
+                                      ? stripUrlsForSpeech(msg.text)
+                                      : msg.text
 
                   const scopedCopiedKey = copiedId?.startsWith(`${msg.id}:`)
                     ? copiedId.slice(msg.id.length + 1)
@@ -431,7 +445,16 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
                       key={msg.id}
                       className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
                     >
-                      {creatorDraft ? (
+                      {gameBuilderBundle ? (
+                        <div className="w-full max-w-[96%]">
+                          <GameBuilderCard
+                            bundle={gameBuilderBundle}
+                            copiedKey={scopedCopiedKey}
+                            onCopyText={(value, key) => void handleCopy(`${msg.id}:${key}`, value)}
+                            onPlayGame={(html, title) => onPlayGame?.(html, title)}
+                          />
+                        </div>
+                      ) : creatorDraft ? (
                         <div className="w-full max-w-[96%]">
                           <CreatorDraftCard
                             draft={creatorDraft}
@@ -458,6 +481,7 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
                             solution={builderSolution}
                             copiedKey={scopedCopiedKey}
                             onCopyText={(value, key) => void handleCopy(`${msg.id}:${key}`, value)}
+                            onPlayGame={onPlayGame}
                           />
                         </div>
                       ) : criticReview ? (

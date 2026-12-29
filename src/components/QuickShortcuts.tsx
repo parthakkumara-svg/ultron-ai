@@ -1,5 +1,5 @@
 import React from 'react'
-import { Mail, PlaySquare, StickyNote, Timer } from 'lucide-react'
+import { Gamepad2, Mail, PlaySquare, StickyNote, Timer } from 'lucide-react'
 
 interface QuickShortcutsProps {
   pendingNotesCount: number
@@ -7,6 +7,7 @@ interface QuickShortcutsProps {
   onTimer25m: () => void
   onUnreadEmails: () => void
   onOpenNotes: () => void
+  onOpenGameBuilder?: () => void
 }
 
 export const QuickShortcuts: React.FC<QuickShortcutsProps> = ({
@@ -15,6 +16,7 @@ export const QuickShortcuts: React.FC<QuickShortcutsProps> = ({
   onTimer25m,
   onUnreadEmails,
   onOpenNotes,
+  onOpenGameBuilder,
 }) => {
   const pillClass =
     'group inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-white/12 bg-[#120406]/78 px-3 py-1.5 text-[11px] font-medium text-white/78 backdrop-blur-md transition-all duration-200 hover:border-crimson/55 hover:bg-crimson/16 hover:text-white hover:shadow-[0_0_16px_rgba(255,26,53,0.25)] active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-crimson/60'
@@ -68,6 +70,18 @@ export const QuickShortcuts: React.FC<QuickShortcutsProps> = ({
           </span>
         )}
       </button>
+
+      {onOpenGameBuilder && (
+        <button
+          type="button"
+          id="quick-game-builder-btn"
+          onClick={onOpenGameBuilder}
+          className={pillClass}
+        >
+          <Gamepad2 className="h-3.5 w-3.5 text-cyan-300 transition-transform duration-200 group-hover:scale-110" />
+          <span>Game Builder</span>
+        </button>
+      )}
     </nav>
   )
 }

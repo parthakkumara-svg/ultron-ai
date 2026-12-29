@@ -358,6 +358,53 @@ Classify findings clearly using this scale:
 - Verify responsive viewport (\`390×844\` mobile and \`1280×720\` desktop) with zero horizontal overflow or clipped modals/buttons.
 - Capture screenshots or trace only on failures / requested visual verification, and clean up temporary test servers/files afterward.`,
   },
+  {
+    id: 'skill-game-builder',
+    name: 'game-builder',
+    description:
+      'Self-contained single-file HTML5 Canvas games for CrazyGames: zero external assets, 60 FPS loop, controls, high score, responsive 100vw×100vh.',
+    assignedAgents: ['CREATOR', 'BUILDER', 'CRITIC', 'MARKETER'],
+    enabled: true,
+    intentKeywords: [
+      'game-builder',
+      'game builder',
+      'html5 game',
+      'browser game',
+      'canvas game',
+      'crazygames',
+      'crazy games',
+      'playable game',
+      'build a game',
+      'make a game',
+      'create a game',
+      'game banao',
+      'arcade game',
+      '2d game',
+      'single-file game',
+      'index.html game',
+    ],
+    content: `# Game Builder Skill (CrazyGames-Ready Single-File HTML5)
+
+## Strict Build Rules
+- **Single Self-Contained File (\`index.html\`):** Output one complete HTML5 document with inline \`<style>\`, \`<canvas>\`, and inline \`<script>\`. Zero separate JS/CSS files or external dependencies.
+- **Zero Broken External URLs:** Never reference external images, sprites, fonts, or audio files. Render all visuals procedurally using Canvas 2D shapes, gradients, shadows, and particles (optional Web Audio API synth SFX unlocked on first gesture).
+- **Smooth 60 FPS Loop:** Drive simulation with \`requestAnimationFrame\` and clamped delta time (\`Math.min(dt, 0.05)\`) so physics stay stable across 60Hz/120Hz displays and tab switches.
+- **Dual Controls:** Support **both** keyboard (Arrow keys / WASD / Space / Enter) **and** mouse/touch input (click/tap/drag or clean touch buttons) so the game works on desktop and mobile.
+- **Score & High Score:** Display live score + persistent high score saved safely in \`localStorage\` wrapped inside \`try/catch\` (never crash in sandboxed iframes).
+- **Clean State Loop:** Include crisp Start screen, active HUD, Game Over overlay with score/best, and instant Restart button / Space/Enter retry with full state reset (zero leaked timers or stale velocities).
+- **Responsive \`100vw × 100vh\` Viewport:** Lock \`html, body { margin: 0; padding: 0; width: 100vw; height: 100vh; overflow: hidden; }\`, size the canvas dynamically on resize with \`devicePixelRatio\`, and prevent accidental page scrolling on Arrow/Space/touch.
+
+## Optional CrazyGames SDK v3 Integration
+When CrazyGames SDK is enabled:
+- Load \`<script src="https://sdk.crazygames.com/crazygames-sdk-v3.js"></script>\` in \`<head>\`.
+- Wrap all \`window.CrazyGames?.SDK?.game\` and \`ad\` calls safely inside \`try/catch\` (with graceful no-op fallback when offline or previewed locally):
+  - \`gameplayStart()\` on Start / Restart
+  - \`gameplayStop()\` on Game Over / Pause
+  - \`requestAd('midgame', { adFinished, adError })\` hook on retry/milestone (throttled & non-blocking)
+
+## QA Gate (10 CRITIC)
+- Verify hitbox/collision fairness, boundary clamping, clean restart state reset, no console errors, zero external asset URLs, and mobile/desktop \`100vw × 100vh\` fit.`,
+  },
 ]
 
 export function cloneDefaultAgentSkills(): AgentSkill[] {

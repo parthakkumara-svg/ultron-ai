@@ -114,11 +114,13 @@ import {
   parseCriticReview,
   parseEvolverUpgrade,
 } from '../services/specialistAgents'
+import { formatGameBuilderSummaryText } from '../services/gameBuilder'
 import { getYouTubeChannelStats, searchYouTubeVideos } from '../services/youtube'
 import type {
   ActionResultData,
   ArchitectPlan,
   CreatorDraft,
+  GameBuilderBundle,
   TraderBrief,
   WebSearchSource,
   ActiveTimer,
@@ -2954,6 +2956,39 @@ export function useUltronEngine() {
     [playConfirmChimeIfEnabled, pushToast],
   )
 
+  const recordGameBuilderResult = useCallback(
+    (bundle: GameBuilderBundle) => {
+      const now = Date.now()
+      const userMessage: ChatMessage = {
+        id: makeId('msg-u'),
+        role: 'user',
+        text: bundle.prompt,
+        timestamp: now,
+      }
+      const modelMessage: ChatMessage = {
+        id: makeId('msg-m'),
+        role: 'model',
+        text: formatGameBuilderSummaryText(bundle),
+        timestamp: now + 1,
+        agentRole: 'BUILDER',
+        modelUsed: bundle.modelsUsed.builder || 'game-builder',
+        resultData: {
+          kind: 'game_builder',
+          gameBuilder: bundle,
+        },
+      }
+      appendMessages([userMessage, modelMessage])
+      playConfirmChimeIfEnabled()
+      pushToast({
+        kind: 'success',
+        title: `Game Ready: ${bundle.storeMetadata.title}`,
+        message: 'Saved to Memory with Play Game & Download index.html actions.',
+        durationMs: 3600,
+      })
+    },
+    [appendMessages, playConfirmChimeIfEnabled, pushToast],
+  )
+
   const saveTraderBriefNote = useCallback(
     (brief: TraderBrief, options?: { silent?: boolean }): boolean => {
       const header = getTraderNoteHeader(brief.marketSummary)
@@ -3395,6 +3430,7 @@ export function useUltronEngine() {
     saveCreatorDraftNote,
     saveArchitectPlanNote,
     saveTraderBriefNote,
+    recordGameBuilderResult,
     toggleNote,
     deleteNote,
     clearNotes,

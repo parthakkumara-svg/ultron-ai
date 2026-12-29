@@ -8,10 +8,12 @@ import {
   Code2,
   Compass,
   Copy,
+  Download,
   ExternalLink,
   Globe,
   Mail,
   Megaphone,
+  Play,
   ShieldAlert,
   TrendingUp,
 } from 'lucide-react'
@@ -20,6 +22,10 @@ import {
   formatSalesOutreachText,
   formatTraderBriefText,
 } from '../services/businessAgents'
+import {
+  downloadGameHtml,
+  extractHtmlGameFromCodeBlocks,
+} from '../services/gameBuilder'
 import {
   formatArchitectPlanText,
   formatBuilderSolutionText,
@@ -238,14 +244,18 @@ interface BuilderSolutionCardProps {
   solution: BuilderSolution
   copiedKey: string | null
   onCopyText: (text: string, key: string) => void
+  onPlayGame?: (htmlCode: string, title: string) => void
 }
 
 export const BuilderSolutionCard: React.FC<BuilderSolutionCardProps> = ({
   solution,
   copiedKey,
   onCopyText,
+  onPlayGame,
 }) => {
   const fullText = formatBuilderSolutionText(solution)
+  const playableHtml = extractHtmlGameFromCodeBlocks(solution.codeBlocks)
+  const gameTitle = solution.approach.split(/[.\n]/)[0]?.trim().slice(0, 48) || 'HTML5 Game'
 
   return (
     <div className="mt-1 overflow-hidden rounded-xl border border-cyan-400/30 bg-[#050d12]/90 shadow-[0_0_24px_rgba(34,211,238,0.08)]">
@@ -254,14 +264,36 @@ export const BuilderSolutionCard: React.FC<BuilderSolutionCardProps> = ({
           <Code2 className="h-3.5 w-3.5 shrink-0 text-cyan-300" />
           02 Builder · Implementation
         </span>
-        <MiniCopyBtn
-          label="All"
-          copyKey="builder-all"
-          value={fullText}
-          copiedKey={copiedKey}
-          onCopy={onCopyText}
-          accentHover="hover:border-cyan-400/50 hover:bg-cyan-500/20"
-        />
+        <div className="flex flex-wrap items-center gap-1.5">
+          {playableHtml && onPlayGame && (
+            <button
+              type="button"
+              onClick={() => onPlayGame(playableHtml, gameTitle)}
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-cyan-300/60 bg-cyan-500/25 px-2 py-0.5 font-mono text-[9px] font-semibold text-cyan-50 transition-colors hover:border-cyan-200 hover:bg-cyan-500/40"
+            >
+              <Play className="h-2.5 w-2.5 fill-current" />
+              <span>Play Game</span>
+            </button>
+          )}
+          {playableHtml && (
+            <button
+              type="button"
+              onClick={() => downloadGameHtml(playableHtml, 'index.html')}
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-emerald-400/45 bg-emerald-500/18 px-2 py-0.5 font-mono text-[9px] font-semibold text-emerald-100 transition-colors hover:border-emerald-300 hover:bg-emerald-500/32 hover:text-white"
+            >
+              <Download className="h-2.5 w-2.5" />
+              <span>Download index.html</span>
+            </button>
+          )}
+          <MiniCopyBtn
+            label="All"
+            copyKey="builder-all"
+            value={fullText}
+            copiedKey={copiedKey}
+            onCopy={onCopyText}
+            accentHover="hover:border-cyan-400/50 hover:bg-cyan-500/20"
+          />
+        </div>
       </div>
 
       <div className="divide-y divide-white/[0.06]">

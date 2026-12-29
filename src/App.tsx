@@ -1,4 +1,6 @@
 import { useCallback, useState } from 'react'
+import { GameBuilderModal } from './components/GameBuilderModal'
+import { GamePreviewModal } from './components/GamePreviewModal'
 import { LocalFfmpegModal } from './components/LocalFfmpegModal'
 import { MemoryDrawer, type SideDrawerTab } from './components/MemoryDrawer'
 import { MicControls } from './components/MicControls'
@@ -19,6 +21,9 @@ export function App() {
   const [memoryOpen, setMemoryOpen] = useState(false)
   const [drawerTab, setDrawerTab] = useState<SideDrawerTab>('memory')
   const [ffmpegDraft, setFfmpegDraft] = useState<CreatorDraft | null>(null)
+  const [gameBuilderOpen, setGameBuilderOpen] = useState(false)
+  const [gameBuilderPrompt, setGameBuilderPrompt] = useState('')
+  const [previewGame, setPreviewGame] = useState<{ title: string; htmlCode: string } | null>(null)
 
   const engine = useUltronEngine()
   const pendingNotesCount = engine.notes.filter((n) => !n.completed).length
@@ -37,6 +42,16 @@ export function App() {
     setMemoryOpen(false)
     setSettingsTab('local-bridge')
     setSettingsOpen(true)
+  }, [])
+
+  const handleOpenGameBuilder = useCallback((initialPrompt = '') => {
+    setSettingsOpen(false)
+    setGameBuilderPrompt(initialPrompt)
+    setGameBuilderOpen(true)
+  }, [])
+
+  const handlePlayGame = useCallback((htmlCode: string, title: string) => {
+    setPreviewGame({ htmlCode, title })
   }, [])
 
   const handleToggleMemory = useCallback(() => {
@@ -65,6 +80,14 @@ export function App() {
       engine.stopAll()
       return
     }
+    if (previewGame) {
+      setPreviewGame(null)
+      return
+    }
+    if (gameBuilderOpen) {
+      setGameBuilderOpen(false)
+      return
+    }
     if (ffmpegDraft) {
       setFfmpegDraft(null)
       return
@@ -77,7 +100,7 @@ export function App() {
     if (engine.assistantState !== 'IDLE') {
       engine.stopAll()
     }
-  }, [ffmpegDraft, settingsOpen, memoryOpen, engine])
+  }, [previewGame, gameBuilderOpen, ffmpegDraft, settingsOpen, memoryOpen, engine])
 
   useGlobalShortcuts({
     onToggleMic: engine.toggleListening,
@@ -132,6 +155,7 @@ export function App() {
                 onTimer25m={engine.quickStartPomodoro}
                 onUnreadEmails={() => void engine.quickCheckUnreadEmails()}
                 onOpenNotes={handleOpenNotes}
+                onOpenGameBuilder={() => handleOpenGameBuilder('')}
               />
             }
             onToggleMic={engine.toggleListening}
@@ -161,6 +185,8 @@ export function App() {
         onSavePlanToNotes={engine.saveArchitectPlanNote}
         onSaveBriefToNotes={engine.saveTraderBriefNote}
         onOpenFfmpegEditor={(draft) => setFfmpegDraft(draft)}
+        onPlayGame={handlePlayGame}
+        onOpenGameBuilder={handleOpenGameBuilder}
         onToggleNote={engine.toggleNote}
         onDeleteNote={engine.deleteNote}
         onClearNotes={engine.clearNotes}
@@ -201,6 +227,27 @@ export function App() {
         bridgeUrl={engine.settings.localBridgeUrl}
         onClose={() => setFfmpegDraft(null)}
         onOpenBridgeSettings={handleOpenLocalBridgeSettings}
+      />
+
+      {/* 4-Agent CrazyGames HTML5 Game Builder modal */}
+      <GameBuilderModal
+        open={gameBuilderOpen}
+        initialPrompt={gameBuilderPrompt}
+        settings={engine.settings}
+        history={engine.messages}
+        onClose={() => setGameBuilderOpen(false)}
+        onPlayGame={handlePlayGame}
+        onBundleCreated={(bundle) => {
+          engine.recordGameBuilderResult(bundle)
+          setDrawerTab('memory')
+          setMemoryOpen(true)
+        }}
+      />
+
+      {/* Live Sandboxed Playable Game Preview modal */}
+      <GamePreviewModal
+        game={previewGame}
+        onClose={() => setPreviewGame(null)}
       />
 
       {/* Non-intrusive toasts & popup-blocker clickable fallback links */}

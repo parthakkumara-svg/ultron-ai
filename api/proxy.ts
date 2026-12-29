@@ -125,31 +125,33 @@ async function parseRequestBody(req: ApiRequest): Promise<ProxyRequestBody | nul
   return parsed as ProxyRequestBody
 }
 
-function getLastUserPromptLength(messages: unknown): number {
-  if (!Array.isArray(messages)) return 0
+function getLastUserPrompt(messages: unknown): string {
+  if (!Array.isArray(messages)) return ''
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const msg = messages[i] as { role?: unknown; content?: unknown } | null
     if (msg && msg.role === 'user' && typeof msg.content === 'string') {
-      return msg.content.trim().length
+      return msg.content.trim()
     }
   }
-  return 0
+  return ''
 }
 
 function prepareUpstreamPayload(rawPayload: Record<string, unknown>): Record<string, unknown> {
   const model = typeof rawPayload.model === 'string' ? rawPayload.model : ''
-  if (!/nemotron-3-ultra/i.test(model)) {
+  if (!/nemotron/i.test(model)) {
     return rawPayload
   }
   const next: Record<string, unknown> = { ...rawPayload }
   if (!('extra_body' in next) && !('chat_template_kwargs' in next)) {
-    const lastUserLen = getLastUserPromptLength(next.messages)
-    if (lastUserLen <= 200) {
+    const lastUser = getLastUserPrompt(next.messages)
+    const wantsDeepThinking =
+      /\b(?:think\s+deeply|step[\s-]+by[\s-]+step|deep\s+reasoning|full\s+reasoning)\b/i.test(lastUser)
+    if (!wantsDeepThinking) {
       next.chat_template_kwargs = { enable_thinking: false }
     }
   }
   if (typeof next.max_tokens !== 'number' || !Number.isFinite(next.max_tokens) || next.max_tokens <= 0) {
-    next.max_tokens = 2048
+    next.max_tokens = 4096
   }
   return next
 }

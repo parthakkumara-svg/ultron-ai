@@ -111,10 +111,9 @@ function buildRoleTemperature(role: AgentRole): number {
 }
 
 function buildMaxTokens(role: AgentRole): number {
-  if (role === 'CREATOR') return 4096
+  if (role === 'CREATOR' || role === 'BUILDER') return 4096
   if (
     role === 'ARCHITECT' ||
-    role === 'BUILDER' ||
     role === 'MARKETER' ||
     role === 'SALES' ||
     role === 'CRITIC' ||
@@ -369,8 +368,8 @@ async function callAnthropicVault(
 
 const CUSTOM_REASONING_TIMEOUT_MS = 45_000
 
-function isNemotronUltraModel(model: string): boolean {
-  return /nemotron-3-ultra/i.test(model)
+function isNemotronModel(model: string): boolean {
+  return /nemotron/i.test(model)
 }
 
 function isReasoningModel(model: string): boolean {
@@ -385,17 +384,18 @@ function resolveVaultTimeoutMs(entry: ApiKeyVaultEntry, model: string, role: Age
 }
 
 function shouldDisableNemotronThinking(role: AgentRole, userPrompt: string): boolean {
-  const shortRole =
-    role === 'GENERAL' ||
-    role === 'OPERATOR' ||
-    role === 'MEMORY' ||
-    role === 'GUARDIAN' ||
-    role === 'CREATOR'
-  if (shortRole) return true
   const trimmed = userPrompt.trim()
   if (/\b(?:think\s+deeply|step[\s-]+by[\s-]+step|deep\s+reasoning|full\s+reasoning)\b/i.test(trimmed)) {
     return false
   }
+  const fastStructuredRole =
+    role === 'GENERAL' ||
+    role === 'OPERATOR' ||
+    role === 'MEMORY' ||
+    role === 'GUARDIAN' ||
+    role === 'CREATOR' ||
+    role === 'BUILDER'
+  if (fastStructuredRole) return true
   return trimmed.length <= 200
 }
 
@@ -433,18 +433,19 @@ async function callOpenAICompatibleVault(
     max_tokens: maxTokens,
   }
 
-  // Avoid excessive default "high" thinking latency on Nemotron 3 Ultra for short prompts
+  // Disable default thinking on Nemotron models (e.g. nemotron-3.5-super-vl-120b-a12b, nemotron-3-ultra)
+  // so reasoning tokens don't consume max_tokens or stall structured JSON responses.
   if (
-    isNemotronUltraModel(model) &&
+    isNemotronModel(model) &&
     !('extra_body' in payload) &&
     !('chat_template_kwargs' in payload)
   ) {
     if (shouldDisableNemotronThinking(role, userPrompt)) {
       payload.chat_template_kwargs = { enable_thinking: false }
     }
-    if (role !== 'CREATOR') {
-      payload.max_tokens = Math.min(maxTokens, 2048)
-    }
+    const isShortChatRole =
+      role === 'GENERAL' || role === 'OPERATOR' || role === 'MEMORY' || role === 'GUARDIAN'
+    payload.max_tokens = isShortChatRole ? Math.max(maxTokens, 1024) : Math.max(maxTokens, 4096)
   }
 
   const useProxy = shouldUseProxyForOpenAIEntry(entry, endpoint)

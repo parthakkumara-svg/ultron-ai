@@ -397,6 +397,206 @@ export function parseBuilderSolutionFromText(text: string): BuilderSolution | nu
   }
 }
 
+function stripMarkdownCodeFences(raw: string): string {
+  const trimmed = raw.trim()
+  const closed = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)
+  if (closed?.[1]) return closed[1].trim()
+  const unclosed = trimmed.match(/^```(?:json)?\s*([\s\S]*)$/i)
+  if (unclosed?.[1]) return unclosed[1].replace(/```\s*$/, '').trim()
+  return trimmed
+}
+
+function decodeJsonStringFragment(fragment: string): string {
+  let out = ''
+  for (let i = 0; i < fragment.length; i += 1) {
+    const ch = fragment[i]
+    if (ch !== '\\') {
+      out += ch
+      continue
+    }
+    const next = fragment[i + 1]
+    if (next === undefined) break
+    if (next === '"') {
+      out += '"'
+      i += 1
+    } else if (next === '\\') {
+      out += '\\'
+      i += 1
+    } else if (next === '/') {
+      out += '/'
+      i += 1
+    } else if (next === 'b') {
+      out += '\b'
+      i += 1
+    } else if (next === 'f') {
+      out += '\f'
+      i += 1
+    } else if (next === 'n') {
+      out += '\n'
+      i += 1
+    } else if (next === 'r') {
+      out += '\r'
+      i += 1
+    } else if (next === 't') {
+      out += '\t'
+      i += 1
+    } else if (next === 'u') {
+      const hex = fragment.slice(i + 2, i + 6)
+      if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+        out += String.fromCharCode(Number.parseInt(hex, 16))
+        i += 5
+      } else {
+        break
+      }
+    } else {
+      out += next
+      i += 1
+    }
+  }
+  return out
+}
+
+function readJsonStringAt(source: string, openQuoteIdx: number): { value: string; endIdx: number; closed: boolean } {
+  let raw = ''
+  let i = openQuoteIdx + 1
+  while (i < source.length) {
+    const ch = source[i]
+    if (ch === '\\') {
+      raw += source.slice(i, i + 2)
+      i += 2
+      continue
+    }
+    if (ch === '"') {
+      return { value: decodeJsonStringFragment(raw), endIdx: i, closed: true }
+    }
+    raw += ch
+    i += 1
+  }
+  return { value: decodeJsonStringFragment(raw), endIdx: source.length, closed: false }
+}
+
+function extractJsonStringField(source: string, keys: string[]): string {
+  for (const key of keys) {
+    const keyRegex = new RegExp(`"${key}"\\s*:\\s*"`, 'i')
+    const match = keyRegex.exec(source)
+    if (!match) continue
+    const quoteIdx = match.index + match[0].length - 1
+    const parsed = readJsonStringAt(source, quoteIdx)
+    const cleaned = cleanString(parsed.value)
+    if (cleaned) return cleaned
+  }
+  return ''
+}
+
+function salvageBuilderCodeBlocks(source: string): BuilderCodeBlock[] {
+  const keyMatch = /"(?:codeBlocks|code_blocks|blocks|files)"\s*:\s*\[/i.exec(source)
+  if (!keyMatch) return []
+  const arrStart = keyMatch.index + keyMatch[0].length
+  const blocks: BuilderCodeBlock[] = []
+
+  let i = arrStart
+  while (i < source.length && blocks.length < 5) {
+    while (i < source.length && /[\s,]/.test(source[i])) i += 1
+    if (i >= source.length || source[i] === ']') break
+    if (source[i] !== '{') {
+      i += 1
+      continue
+    }
+
+    const objStart = i
+    let depth = 0
+    let inString = false
+    let escaped = false
+    let objEnd = -1
+
+    for (let j = objStart; j < source.length; j += 1) {
+      const ch = source[j]
+      if (inString) {
+        if (escaped) {
+          escaped = false
+        } else if (ch === '\\') {
+          escaped = true
+        } else if (ch === '"') {
+          inString = false
+        }
+        continue
+      }
+      if (ch === '"') {
+        inString = true
+      } else if (ch === '{') {
+        depth += 1
+      } else if (ch === '}') {
+        depth -= 1
+        if (depth === 0) {
+          objEnd = j
+          break
+        }
+      }
+    }
+
+    const chunk = objEnd === -1 ? source.slice(objStart) : source.slice(objStart, objEnd + 1)
+    let parsedBlock: BuilderCodeBlock | null = null
+
+    if (objEnd !== -1) {
+      try {
+        const rec = JSON.parse(chunk) as Record<string, unknown>
+        const normalized = normalizeCodeBlocks([rec])
+        if (normalized.length > 0) parsedBlock = normalized[0]
+      } catch {
+        // Fall through to field salvage
+      }
+    }
+
+    if (!parsedBlock) {
+      const code = extractJsonStringField(chunk, ['code', 'content', 'snippet'])
+      if (code) {
+        const language = extractJsonStringField(chunk, ['language', 'lang']).toLowerCase() || 'text'
+        const label = extractJsonStringField(chunk, ['label', 'title', 'filename'])
+        parsedBlock = {
+          ...(label ? { label } : {}),
+          language,
+          code,
+        }
+      }
+    }
+
+    if (parsedBlock) {
+      blocks.push(parsedBlock)
+    }
+
+    if (objEnd === -1) break
+    i = objEnd + 1
+  }
+
+  return blocks
+}
+
+export function salvageTruncatedBuilderJson(raw: string): BuilderSolution | null {
+  const cleaned = stripMarkdownCodeFences(raw)
+  const braceIdx = cleaned.indexOf('{')
+  if (braceIdx === -1) return null
+  const jsonLike = cleaned.slice(braceIdx)
+
+  if (
+    !/"(?:approach|codeBlocks|code_blocks|nextSteps|next_steps)"\s*:/i.test(jsonLike)
+  ) {
+    return null
+  }
+
+  const approach = extractJsonStringField(jsonLike, ['approach', 'summary', 'explanation'])
+  const codeBlocks = salvageBuilderCodeBlocks(jsonLike)
+  const nextSteps = extractJsonStringField(jsonLike, ['nextSteps', 'next_steps', 'run', 'notes'])
+  const spokenSummary = extractJsonStringField(jsonLike, ['spokenSummary', 'spoken_summary'])
+
+  if (!approach && codeBlocks.length === 0) return null
+  return {
+    approach: approach || 'Implementation ready below.',
+    codeBlocks,
+    nextSteps,
+    ...(spokenSummary ? { spokenSummary } : {}),
+  }
+}
+
 export function parseBuilderSolution(rawText: string): {
   solution: BuilderSolution | null
   cleanText: string
@@ -406,14 +606,20 @@ export function parseBuilderSolution(rawText: string): {
 
   const delimited = extractDelimitedBlock(input, BUILDER_SOLUTION_START, BUILDER_SOLUTION_END)
   if (delimited) {
-    const obj = parseJsonObjectSafe(delimited)
-    const solution = obj ? mapBuilderJson(obj) : null
+    const unfenced = stripMarkdownCodeFences(delimited)
+    const obj = parseJsonObjectSafe(unfenced)
+    const solution = (obj ? mapBuilderJson(obj) : null) ?? salvageTruncatedBuilderJson(unfenced)
     if (solution) return { solution, cleanText: formatBuilderSolutionText(solution) }
   }
 
-  if (input.includes('"codeBlocks"') || (input.includes('"approach"') && input.includes('"nextSteps"'))) {
-    const obj = parseJsonObjectSafe(input)
-    const solution = obj ? mapBuilderJson(obj) : null
+  if (
+    input.includes('"codeBlocks"') ||
+    input.includes('"code_blocks"') ||
+    (input.includes('"approach"') && (input.includes('"nextSteps"') || input.includes('"code"')))
+  ) {
+    const unfenced = stripMarkdownCodeFences(input)
+    const obj = parseJsonObjectSafe(unfenced)
+    const solution = (obj ? mapBuilderJson(obj) : null) ?? salvageTruncatedBuilderJson(unfenced)
     if (solution) return { solution, cleanText: formatBuilderSolutionText(solution) }
   }
 

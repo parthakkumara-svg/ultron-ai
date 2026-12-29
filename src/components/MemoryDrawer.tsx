@@ -46,7 +46,7 @@ import {
   buildEvolverSpokenSummary,
   getArchitectNoteHeader,
   parseArchitectPlanFromText,
-  parseBuilderSolutionFromText,
+  parseBuilderSolution,
   parseCriticReviewFromText,
   parseEvolverUpgradeFromText,
 } from '../services/specialistAgents'
@@ -316,7 +316,7 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
                   const builderSolution =
                     !isUser && !creatorDraft && !architectPlan
                       ? (msg.resultData?.builderSolution ??
-                        (msg.agentRole === 'BUILDER' ? parseBuilderSolutionFromText(msg.text) : null))
+                        (msg.agentRole === 'BUILDER' ? parseBuilderSolution(msg.text).solution : null))
                       : null
                   const criticReview =
                     !isUser && !creatorDraft && !architectPlan && !builderSolution

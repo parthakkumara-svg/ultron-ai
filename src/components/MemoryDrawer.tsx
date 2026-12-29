@@ -6,6 +6,7 @@ import {
   ExternalLink,
   Globe,
   Plus,
+  Search,
   Send,
   Square,
   StickyNote,
@@ -97,6 +98,25 @@ function formatTime(timestamp: number): string {
   } catch {
     return ''
   }
+}
+
+function findPrecedingUserQuery(messages: ChatMessage[], assistantIndex: number): string {
+  for (let i = assistantIndex - 1; i >= 0; i -= 1) {
+    const candidate = messages[i]
+    if (candidate?.role === 'user' && candidate.text.trim()) {
+      return candidate.text.trim()
+    }
+  }
+  return ''
+}
+
+function buildPerplexitySearchUrl(query: string): string {
+  return `https://www.perplexity.ai/search?q=${encodeURIComponent(query.trim())}`
+}
+
+function openInPerplexity(query: string): void {
+  const url = buildPerplexitySearchUrl(query)
+  window.open(url, '_blank', 'noopener,noreferrer')
 }
 
 export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
@@ -300,10 +320,21 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
                   </p>
                 </div>
               ) : (
-                orderedMessages.map((msg) => {
+                orderedMessages.map((msg, msgIndex) => {
                   const isUser = msg.role === 'user'
                   const isCopied = copiedId === msg.id
                   const isReplaying = replayingMessageId === msg.id && assistantState === 'SPEAKING'
+                  const hasWebSources = Boolean(
+                    msg.resultData?.sources && msg.resultData.sources.length > 0,
+                  )
+                  const isResearchResponse =
+                    !isUser &&
+                    (msg.agentRole === 'RESEARCHER' ||
+                      msg.resultData?.kind === 'web_sources' ||
+                      hasWebSources)
+                  const perplexityQuery = isResearchResponse
+                    ? findPrecedingUserQuery(orderedMessages, msgIndex)
+                    : ''
                   const creatorDraft = !isUser
                     ? (msg.resultData?.creatorDraft ??
                       (msg.agentRole === 'CREATOR' ? parseCreatorDraftFromText(msg.text) : null))
@@ -455,6 +486,20 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
                             copiedKey={scopedCopiedKey}
                             onCopyText={(value, key) => void handleCopy(`${msg.id}:${key}`, value)}
                           />
+                          {hasWebSources && perplexityQuery && (
+                            <div className="mt-1.5 flex justify-end">
+                              <button
+                                type="button"
+                                onClick={() => openInPerplexity(perplexityQuery)}
+                                title={`Verify in Perplexity: "${perplexityQuery}"`}
+                                className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-cyan-400/40 bg-cyan-500/12 px-2.5 py-1 font-mono text-[9.5px] font-semibold tracking-[0.06em] text-cyan-100 transition-colors hover:border-crimson/60 hover:bg-crimson/20 hover:text-white"
+                              >
+                                <Search className="h-3 w-3 shrink-0 text-cyan-300" />
+                                <span>Open in Perplexity</span>
+                                <ExternalLink className="h-2.5 w-2.5 shrink-0 opacity-80" />
+                              </button>
+                            </div>
+                          )}
                         </div>
                       ) : marketerCampaign ? (
                         <div className="w-full max-w-[96%]">
@@ -712,6 +757,25 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
                               </div>
                             </div>
                           )}
+
+                        {isResearchResponse && perplexityQuery && (
+                          <div
+                            className={`mt-2.5 flex flex-wrap items-center justify-between gap-2 ${
+                              hasWebSources ? 'pt-1.5' : 'border-t border-cyan-400/20 pt-2'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => openInPerplexity(perplexityQuery)}
+                              title={`Verify in Perplexity: "${perplexityQuery}"`}
+                              className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-cyan-400/40 bg-cyan-500/12 px-2.5 py-1 font-mono text-[9.5px] font-semibold tracking-[0.06em] text-cyan-100 transition-colors hover:border-crimson/60 hover:bg-crimson/20 hover:text-white"
+                            >
+                              <Search className="h-3 w-3 shrink-0 text-cyan-300" />
+                              <span>Open in Perplexity</span>
+                              <ExternalLink className="h-2.5 w-2.5 shrink-0 opacity-80" />
+                            </button>
+                          </div>
+                        )}
                       </div>
                       )}
 

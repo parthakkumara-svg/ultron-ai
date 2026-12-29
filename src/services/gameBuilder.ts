@@ -346,7 +346,7 @@ export async function runGameBuilderPipeline(
     status: 'running',
   })
   const creatorPrompt = `Using brainstorming and writing-plans discipline, design a compact, addictive, CrazyGames-ready single-file HTML5 Canvas game plan for this request: "${cleanPrompt}".
-Always lock in game mechanics, keyboard + touch controls, score/high-score loop, state resets, and visual theme BEFORE coding.
+Always lock in game mechanics, keyboard + touch controls, score/high-score loop, state resets, and a distinctive visual theme (intentional HUD, start screen, and game-over screen — avoid generic template look) BEFORE coding.
 Return ONLY a single JSON block wrapped inside ${GAME_CONCEPT_START}...${GAME_CONCEPT_END} (ignore YouTube Draft formatting for this task):
 ${GAME_CONCEPT_START}
 {
@@ -405,7 +405,7 @@ Strict requirements:
 - Responsive 100vw x 100vh viewport (overflow: hidden, resize listener, devicePixelRatio scaling).
 - Working keyboard controls (Arrow keys/WASD/Space/Enter with preventDefault on game keys) AND mouse/touch controls.
 - Score + High Score persisted safely in localStorage wrapped in try/catch.
-- Crisp Start overlay, active HUD, Game Over overlay showing Score & Best, and working instant Restart button (resets every timer, entity, velocity, and score without stacking loops or listeners).
+- Distinctive Start screen, active HUD, and Game Over overlay with instant Restart button (animate UI only via transform/opacity, never transition: all or layout-thrashing properties; reset every timer, entity, velocity, and score without stacking loops or listeners).
 ${sdkInstruction}`
 
   const builderRes = await generateOrchestratedReply(
@@ -435,19 +435,19 @@ ${sdkInstruction}`
     modelUsed: builderRes.modelUsed,
   })
 
-  // Step 3: 10 CRITIC — Evidence-based verification gate (verification-before-completion)
+  // Step 3: 10 CRITIC — Evidence-based verification gate (verification-before-completion + webapp-testing)
   onProgress?.({
     stepIndex: 2,
     role: 'CRITIC',
-    label: 'Verifying collisions, restart loop & CrazyGames QA',
+    label: 'Verifying collisions, controls, DOM & CrazyGames QA',
     status: 'running',
   })
-  const criticPrompt = `Apply verification-before-completion to audit this single-file HTML5 game ("${concept.title}", CrazyGames SDK: ${includeCrazyGamesSdk ? 'ENABLED' : 'OFF'}). Cite concrete evidence from the code before approving:
+  const criticPrompt = `Apply verification-before-completion and webapp-testing to audit this single-file HTML5 game ("${concept.title}", CrazyGames SDK: ${includeCrazyGamesSdk ? 'ENABLED' : 'OFF'}). Cite concrete evidence from the code before approving:
 1. Collision logic & physics fairness / boundary clamping / clamped dt
-2. Game-over & clean restart loop (no stacked requestAnimationFrame or listeners)
-3. Responsive 100vw x 100vh sizing & mobile touch usability
-4. Zero broken external URLs & localStorage try/catch safety
-5. CrazyGames QA readiness${includeCrazyGamesSdk ? ' (gameplayStart/gameplayStop/requestAd hooks)' : ''}
+2. Rendered buttons, controls, and DOM selectors (Start, Restart, touch/keyboard bindings wired cleanly)
+3. Game-over & clean restart loop (no stacked requestAnimationFrame or listeners)
+4. Responsive 100vw x 100vh sizing & mobile touch usability
+5. Zero broken external URLs, localStorage try/catch safety & CrazyGames QA readiness${includeCrazyGamesSdk ? ' (gameplayStart/gameplayStop/requestAd hooks)' : ''}
 
 Game HTML (compact slice for review):
 \`\`\`html

@@ -75,7 +75,7 @@ function sanitizeAgentBrains(raw: unknown): Partial<Record<AgentRole, AgentBrain
 }
 
 const SKILLS_SEED_KEY = 'ultron.skillsSeedVersion'
-const CURRENT_SKILLS_SEED_VERSION = 'v4'
+const CURRENT_SKILLS_SEED_VERSION = 'v5'
 
 function sanitizeAgentSkills(raw: unknown): AgentSkill[] {
   // Seed defaults for brand-new or pre-skills localStorage records
@@ -136,7 +136,7 @@ function sanitizeAgentSkills(raw: unknown): AgentSkill[] {
     if (output.length >= 40) break
   }
 
-  // One-time migration: append any newly introduced built-in skills for users upgrading from v1
+  // One-time migration: append newly introduced built-in skills and ensure webapp-testing maps to CRITIC
   let seedVersion: string | null = null
   try {
     seedVersion = window.localStorage.getItem(SKILLS_SEED_KEY)
@@ -144,11 +144,25 @@ function sanitizeAgentSkills(raw: unknown): AgentSkill[] {
     seedVersion = null
   }
   if (seedVersion !== CURRENT_SKILLS_SEED_VERSION) {
-    for (const defSkill of cloneDefaultAgentSkills()) {
+    const defaults = cloneDefaultAgentSkills()
+    for (const defSkill of defaults) {
       if (!seenIds.has(defSkill.id) && output.length < 40) {
         output.push(defSkill)
         seenIds.add(defSkill.id)
       }
+    }
+    const defaultWebappTesting = defaults.find((s) => s.id === 'skill-webapp-testing')
+    const existingWebappTesting = output.find((s) => s.id === 'skill-webapp-testing')
+    if (defaultWebappTesting && existingWebappTesting && !existingWebappTesting.assignedAgents.includes('CRITIC')) {
+      existingWebappTesting.assignedAgents = Array.from(
+        new Set([...existingWebappTesting.assignedAgents, 'CRITIC']),
+      )
+      existingWebappTesting.intentKeywords = Array.from(
+        new Set([
+          ...(existingWebappTesting.intentKeywords ?? []),
+          ...(defaultWebappTesting.intentKeywords ?? []),
+        ]),
+      ).slice(0, 40)
     }
     try {
       window.localStorage.setItem(SKILLS_SEED_KEY, CURRENT_SKILLS_SEED_VERSION)

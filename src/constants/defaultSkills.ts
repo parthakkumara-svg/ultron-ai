@@ -325,8 +325,8 @@ Classify findings clearly using this scale:
     id: 'skill-webapp-testing',
     name: 'webapp-testing',
     description:
-      'Reliable local Playwright browser UI/flow testing with semantic locators, assertions, and console error checks.',
-    assignedAgents: ['BUILDER'],
+      'Playwright & DOM QA: verify rendered buttons, controls, semantic selectors, restart loops, and console errors in HTML5 games and web apps.',
+    assignedAgents: ['BUILDER', 'CRITIC'],
     enabled: true,
     intentKeywords: [
       'playwright',
@@ -339,24 +339,39 @@ Classify findings clearly using this scale:
       'smoke test',
       'selector',
       'locator',
+      'dom',
       'screenshot',
       'localhost',
       'console error',
       'verify ui',
       'webapp',
+      'web app',
+      'website',
+      'game-builder',
+      'game builder',
+      'html5 game',
+      'browser game',
+      'canvas game',
+      'crazygames',
+      'playable game',
+      'restart',
+      'button',
+      'controls',
+      'audit',
+      'qa',
+      'verify',
+      'review',
     ],
-    content: `# Webapp Testing Skill (Playwright UI & Flow QA)
+    content: `# Webapp Testing Skill (.agents/skills/webapp-testing)
 
-## Local Testing Workflow
-1. Ensure dev/preview server is reachable (e.g., \`http://127.0.0.1:4173\` or \`5173\`) before executing tests.
-2. Prefer **semantic locators** (\`getByRole\`, \`getByLabel\`, \`getByPlaceholder\`, \`getByText\`) over brittle CSS/XPath selectors.
-3. Rely on Playwright **web-first assertions** (\`expect(locator).toBeVisible()\`, \`toHaveText()\`, \`toBeEnabled()\`) — never hardcoded \`waitForTimeout\` sleeps except rare explicit animation settles.
+Source: \`.agents/skills/webapp-testing/SKILL.md\`
 
-## Must-Check Signals
-- Zero unexpected \`pageerror\` or \`console.error\` messages across the tested flow.
-- Core happy path + empty/error states + keyboard shortcuts (\`Esc\`, \`Enter\`).
-- Verify responsive viewport (\`390×844\` mobile and \`1280×720\` desktop) with zero horizontal overflow or clipped modals/buttons.
-- Capture screenshots or trace only on failures / requested visual verification, and clean up temporary test servers/files afterward.`,
+## Verification Workflow (10 CRITIC & 02 BUILDER)
+1. **Rendered Controls & Buttons:** Confirm every Start, Play, Pause, Restart, and interactive button actually exists in the DOM, is visible, enabled, and wired to a real event listener.
+2. **DOM Selectors & Stability:** Prefer semantic selectors (\`getByRole\`, \`getByLabel\`, \`getByText\`) or stable IDs; avoid brittle nested CSS/XPath chains.
+3. **Interactive Flows & Restart Loops:** For HTML5 games and web apps, verify Start → Active input (keyboard + touch/mouse) → Game Over/State change → Restart cleanly resets score, timers, entities, and UI overlays without duplicate loops or listeners.
+4. **Signals & Responsiveness:** Check zero \`pageerror\` / \`console.error\`, clean mobile (\`390×844\`) and desktop (\`1280×720\` / \`100vw × 100vh\`) layout with no clipped buttons or horizontal overflow.
+5. **Local Playwright Tests:** Wait for server readiness / \`networkidle\`, use web-first assertions instead of arbitrary sleeps, and inspect rendered DOM before acting.`,
   },
   {
     id: 'skill-game-builder',
@@ -602,6 +617,103 @@ Inspect the actual HTML/JS code line by line and flag any concrete failure acros
 3. **Controls & Responsiveness:** Confirm both keyboard and mouse/touch handlers exist, \`100vw × 100vh\` sizing with \`overflow: hidden\`, and resize handling.
 4. **Assets & Storage Safety:** Confirm zero broken external image/audio/font URLs and \`try/catch\` around \`localStorage\`.
 5. **CrazyGames QA Readiness:** If CrazyGames SDK v3 is enabled, verify \`crazygames-sdk-v3.js\` plus safe \`gameplayStart\`, \`gameplayStop\`, and \`requestAd\` hooks wrapped in \`try/catch\`.`,
+  },
+  {
+    id: 'skill-frontend-design',
+    name: 'frontend-design',
+    description:
+      'Distinctive, intentional UI direction for game HUDs, start/game-over screens, and Website Builder layouts — zero generic AI templates.',
+    assignedAgents: ['CREATOR', 'BUILDER'],
+    enabled: true,
+    intentKeywords: [
+      'game-builder',
+      'game builder',
+      'html5 game',
+      'browser game',
+      'canvas game',
+      'crazygames',
+      'playable game',
+      'hud',
+      'start screen',
+      'game over',
+      'website',
+      'web app',
+      'webapp',
+      'landing page',
+      'dashboard',
+      'ui',
+      'ux',
+      'design',
+      'layout',
+      'frontend',
+      'component',
+      'page',
+      'css',
+      'html',
+    ],
+    content: `# Frontend Design Skill (.agents/skills/frontend-design)
+
+Source: \`.agents/skills/frontend-design/SKILL.md\`
+
+## Rules for 05 CREATOR & 02 BUILDER
+- **Subject-Grounded Identity:** Design game HUDs, start/game-over screens, and Website Builder UI with a deliberate visual point of view rooted in the theme (palette, typography scale, materials, spatial hierarchy).
+- **Avoid Generic AI Template Tells:**
+  - Never default to cliché purple/indigo-to-blue gradient SaaS layouts, generic glowing card soup, or cookie-cutter centered stat boxes.
+  - Use visual structure (borders, dividers, numbering, labels) only where it communicates real information or sequence.
+  - Keep typography crisp and legible (clear hierarchy, purposeful contrast, readable line lengths < 80ch for prose).
+- **Game HUD & Overlay Craft:** Keep active gameplay HUD minimal and edge-anchored so the playfield stays unobstructed; make Start and Game Over screens feel iconic and instantly actionable (clear Play/Retry primary button, concise controls, score/best emphasis).
+- **Deliberate Motion:** Favor one cohesive entrance moment and action-driven feedback over noisy scattered fade/slide animations on every card.`,
+  },
+  {
+    id: 'skill-ui-animation',
+    name: 'ui-animation',
+    description:
+      'Smooth transform/opacity-only animations, instant button press feedback, and fluid transitions — never transition: all or layout thrashing.',
+    assignedAgents: ['BUILDER'],
+    enabled: true,
+    intentKeywords: [
+      'game-builder',
+      'game builder',
+      'html5 game',
+      'browser game',
+      'canvas game',
+      'crazygames',
+      'playable game',
+      'animate',
+      'animation',
+      'transition',
+      'motion',
+      'hover',
+      'button',
+      'press',
+      'modal',
+      'drawer',
+      'hud',
+      'website',
+      'web app',
+      'webapp',
+      'landing page',
+      'ui',
+      'frontend',
+      'component',
+      'css',
+      'html',
+      'keyframes',
+      'micro-interaction',
+    ],
+    content: `# UI Animation Skill (.agents/skills/ui-animation)
+
+Source: \`.agents/skills/ui-animation/SKILL.md\`
+
+## Hard Performance Rules (02 BUILDER)
+- **GPU-Composited Only:** Animate **\`transform\`** and **\`opacity\`** only for movement/reveals (\`color\`, \`background-color\`, and \`opacity\` are fine for simple state feedback).
+- **NEVER use \`transition: all\`:** Always list exact properties explicitly (e.g., \`transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1), opacity 150ms ease-out;\`).
+- **NEVER animate layout properties** (\`width\`, \`height\`, \`top\`, \`left\`, \`margin\`, \`padding\`) during interactive transitions or game HUD updates — they trigger layout thrashing every frame.
+
+## Feel & Timing Defaults
+- **Button Press Feedback:** Respond on \`:active\` immediately (\`transform: scale(0.96)\`, \`touch-action: manipulation\`) for crisp desktop and mobile tap feel.
+- **Fast Routine UI:** Micro-feedback \`100–150ms\`; overlays/modals/drawers \`200–350ms\` with \`cubic-bezier(0.22, 1, 0.36, 1)\` (never sluggish \`ease-in\` on entrances; exit faster than enter).
+- **Interruptible & Accessible:** Prefer CSS transitions over \`@keyframes\` for repeatable toggles, gate hover motion safely for touch devices, start entrances from \`scale(0.92–0.96)\` (not \`scale(0)\`), and honor \`prefers-reduced-motion\`.`,
   },
 ]
 

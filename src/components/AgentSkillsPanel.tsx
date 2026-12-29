@@ -398,7 +398,7 @@ export const AgentSkillsPanel: React.FC<AgentSkillsPanelProps> = ({ settings, on
           <BookOpen className="mx-auto mb-2 h-6 w-6 text-white/25" />
           <p className="text-xs font-medium text-white/70">No agent skills configured</p>
           <p className="mt-1 text-[11px] text-white/40">
-            Add a custom skill or click Reset Defaults to restore the 17 built-in skills.
+            Add a custom skill or click Reset Defaults to restore the 19 built-in skills.
           </p>
         </div>
       ) : (

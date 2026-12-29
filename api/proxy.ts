@@ -151,7 +151,7 @@ function prepareUpstreamPayload(rawPayload: Record<string, unknown>): Record<str
     }
   }
   if (typeof next.max_tokens !== 'number' || !Number.isFinite(next.max_tokens) || next.max_tokens <= 0) {
-    next.max_tokens = 4096
+    next.max_tokens = 8192
   }
   return next
 }

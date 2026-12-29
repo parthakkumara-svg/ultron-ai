@@ -111,7 +111,8 @@ function buildRoleTemperature(role: AgentRole): number {
 }
 
 function buildMaxTokens(role: AgentRole): number {
-  if (role === 'CREATOR' || role === 'BUILDER') return 4096
+  if (role === 'BUILDER') return 8192
+  if (role === 'CREATOR') return 4096
   if (
     role === 'ARCHITECT' ||
     role === 'MARKETER' ||
@@ -469,7 +470,11 @@ async function callOpenAICompatibleVault(
     }
     const isShortChatRole =
       role === 'GENERAL' || role === 'OPERATOR' || role === 'MEMORY' || role === 'GUARDIAN'
-    payload.max_tokens = isShortChatRole ? Math.max(maxTokens, 1024) : Math.max(maxTokens, 4096)
+    payload.max_tokens = isShortChatRole
+      ? Math.max(maxTokens, 1024)
+      : role === 'BUILDER'
+        ? Math.max(maxTokens, 8192)
+        : Math.max(maxTokens, 4096)
   }
 
   const useProxy = shouldUseProxyForOpenAIEntry(entry, endpoint)

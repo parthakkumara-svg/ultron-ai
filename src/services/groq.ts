@@ -140,7 +140,7 @@ export async function generateGroqReply(
               role === 'CREATOR'
                 ? 3072
                 : role === 'BUILDER'
-                  ? 4096
+                  ? 8192
                   : isStructuredSpecialist
                     ? 2048
                     : role === 'RESEARCHER'

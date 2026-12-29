@@ -616,6 +616,85 @@ function resolveGameBuilderSettings(settings: UltronSettings): UltronSettings {
   }
 }
 
+export type GameArchetype = 'catcher' | 'runner' | 'brick-pong' | 'shooter-dodger' | 'custom'
+
+function matchArchetypeText(text: string): GameArchetype | null {
+  if (/\b(?:brick\s*breaker|breakout|arkanoid|pong|paddle\s+(?:and|&)\s+ball|bounce\s+ball)\b/.test(text)) {
+    return 'brick-pong'
+  }
+  if (
+    /\b(?:catch(?:er|ing)?|falling[\s-]?items?|from\s+the\s+top|drop(?:ping|ped)?\s+from|rain(?:ing)?|tapri|chai\s+catch|catch\s+chai|basket|tray\s+catch)\b/.test(
+      text,
+    )
+  ) {
+    return 'catcher'
+  }
+  if (
+    /\b(?:endless\s+runner|side[\s-]?scroll(?:er|ing)?|rooftop\s+runner|platformer|parkour|lane\s+runner|cyber\s*(?:dash|surge|sprint)\s*runner|\brunner\b)\b/.test(
+      text,
+    )
+  ) {
+    return 'runner'
+  }
+  if (
+    /\b(?:shooter|shoot|bullet|projectile|space\s*(?:ship|invader|dodger|combat)|asteroid|enemy\s+wave|vertical\s+dodg|top[\s-]down\s+(?:dodg|shoot)|dodger)\b/.test(
+      text,
+    )
+  ) {
+    return 'shooter-dodger'
+  }
+  return null
+}
+
+export function detectGameArchetype(concept: Pick<GameBuilderConcept, 'title' | 'genre' | 'coreLoop' | 'mechanics' | 'controls'>): GameArchetype {
+  // Prioritize explicit genre/title so thematic details (e.g. "laser barriers" in a runner) don't flip the archetype
+  const primary = [concept.genre, concept.title].join(' ').toLowerCase()
+  const primaryMatch = matchArchetypeText(primary)
+  if (primaryMatch) return primaryMatch
+
+  const full = [concept.coreLoop, concept.mechanics.join(' '), concept.controls].join(' ').toLowerCase()
+  if (/\b(?:jump\s+over)\b/.test(full)) return 'runner'
+  return matchArchetypeText(full) ?? 'custom'
+}
+
+export function buildGenrePhysicsRules(concept: GameBuilderConcept): string {
+  const archetype = detectGameArchetype(concept)
+
+  const activeDirective =
+    archetype === 'catcher'
+      ? `ACTIVE GENRE CONTRACT — CATCHER / FALLING-ITEM (NO horizontal runner track!):
+  * Items (collectibles & hazards) MUST spawn from the TOP (y = -30, random x strictly inside [padding, W - padding]) and fall DOWNWARD (y += vy * dt).
+  * Player stays near the BOTTOM (y = H - 70) and moves HORIZONTALLY left/right via ArrowLeft/ArrowRight, A/D, mouse move, and touch/pointer drag (clamped inside the viewport).
+  * NEVER spawn items from the right edge (x = W + 40) and NEVER convert this into a side-scrolling runner or jump game.
+  * Spawn the first visible falling item within 0.6-1.0 seconds of starting a run; reward catches, handle missed items or hazards with lives/gameOver().`
+      : archetype === 'runner'
+        ? `ACTIVE GENRE CONTRACT — ENDLESS RUNNER / SIDE-SCROLLER:
+  * Player stays on the LEFT side of the screen (e.g. x = Math.max(80, W * 0.16)) with smooth jump/gravity (or crouch/double-jump).
+  * Define a shared logical groundY (CSS viewport pixels, e.g. H * 0.78) and draw a bright, high-contrast ground line or neon track so the player and every obstacle share the exact same Y-reference.
+  * Obstacles & collectibles spawn from the RIGHT (x = W + 60) moving left (y = groundY - height). Spawn the first visible obstacle within 1.0-1.5 seconds of starting a run.`
+        : archetype === 'brick-pong'
+          ? `ACTIVE GENRE CONTRACT — BRICK BREAKER / PONG:
+  * Place a crisp 2D brick grid at the top (or opponent paddle) with distinct colors/HP inside the visible upper playfield.
+  * Ball bounces cleanly with wall reflection and angle reflection based on where it hits the paddle (never stuck in horizontal loops; clamp speed).
+  * Smooth paddle control along the bottom (ArrowLeft/ArrowRight, A/D, mouse move, touch/pointer drag) with clear launch/serve state, lives, and level-clear/win progression.`
+          : archetype === 'shooter-dodger'
+            ? `ACTIVE GENRE CONTRACT — SHOOTER / DODGER:
+  * Spawn multi-directional or vertical enemy waves cleanly inside visible screen bounds with crisp, fair hitboxes and clear visual telegraphs.
+  * Smooth player ship/avatar control (Arrow keys/WASD + Space/click/auto-fire if shooter, plus pointer/touch drag) with visible projectiles, hit flashes, and wave escalation.
+  * First enemy wave or hazard appears within 0.8-1.2 seconds of starting a run.`
+            : `ACTIVE GENRE CONTRACT — MATCH 05 CREATOR'S EXACT GENRE ("${concept.genre}"):
+  * Follow the exact camera perspective, movement axis, spawn geometry, and controls planned above.
+  * Do NOT fall back to a horizontal side-scrolling runner unless the planned genre is explicitly a runner.`
+
+  return `- Genre-Specific Physics & Spawn Geometry (DO NOT default to a side-scrolling runner!):
+  ${activeDirective}
+  * Reference matrix for other genres (apply only what matches "${concept.genre}"):
+    - Catcher / Falling-Item: top spawn (y = -30, random x), fall downward (y += vy * dt), player moves horizontally at bottom (y = H - 70).
+    - Endless Runner / Side-Scroller: player on left, right spawn (x = W + 60), shared groundY track line, first obstacle in 1.0-1.5s.
+    - Brick Breaker / Pong: 2D brick grid at top, bouncing ball with paddle-angle reflection & wall bounce, smooth paddle control.
+    - Shooter / Dodger: vertical or multi-directional enemy waves, clear hitboxes & projectiles.`
+}
+
 export interface RunGameBuilderOptions {
   prompt: string
   includeCrazyGamesSdk: boolean
@@ -691,6 +770,8 @@ ${GAME_CONCEPT_END}`
     ? `- INCLUDE CrazyGames SDK v3: add <script src="${CRAZYGAMES_SDK_URL}"></script> in <head> and call safe optional hooks wrapped in try/catch: window.CrazyGames?.SDK?.game?.gameplayStart?.(), window.CrazyGames?.SDK?.game?.gameplayStop?.(), and window.CrazyGames?.SDK?.ad?.requestAd?.('midgame', { adFinished, adError }).`
     : `- Do NOT include any external SDK script tags — generate a completely standalone index.html with zero external scripts or network requests.`
 
+  const genrePhysicsRules = buildGenrePhysicsRules(concept)
+
   const builderPrompt = `Execute the approved plan and apply systematic-debugging checks to build the complete, playable single-file HTML5 Canvas game (index.html):
 Title: ${concept.title}
 Genre: ${concept.genre}
@@ -701,18 +782,22 @@ Visual Theme: ${concept.visualTheme}
 
 Strict requirements:
 - Output ONLY ONE markdown code fence starting with \`\`\`html containing <!DOCTYPE html> ... </html> (do NOT wrap inside <<BUILDER_SOLUTION>> JSON — raw HTML keeps escaping clean and prevents truncation).
-- Inline CSS + HTML + <canvas> + inline JS only. Keep code tight and polished (~160-280 lines) so it fits cleanly inside 4096 tokens without truncation.
+- Inline CSS + HTML + <canvas> + inline JS only. You have up to 8192 output tokens — write clean, richly detailed, complete code (~220-420 lines) and ALWAYS close </script></body></html> cleanly without truncation.
 - Do NOT inject any Ultron buttons, overlays, or branding into the generated index.html.
-- ZERO broken external image/font/audio URLs (use procedural Canvas 2D shapes, gradients, glowing particles).
+- ZERO broken external image/font/audio URLs.
 - Smooth 60 FPS requestAnimationFrame loop with clamped delta time (Math.min(dt, 0.05)).
-- Responsive 100vw x 100vh viewport (overflow: hidden, resize listener, devicePixelRatio scaling).
-- Working keyboard controls (Arrow keys/WASD/Space/Enter with preventDefault on game keys) AND mouse/touch controls.
-- Visible Ground / Lane Line: ALWAYS define a shared logical groundY (in CSS viewport pixels, e.g. H * 0.78) and draw a bright, high-contrast ground line or neon track so the player and every obstacle share the exact same Y-reference.
-- Guaranteed Early Obstacles & Collectibles: Spawn the first visible obstacle within 1.0-1.5 seconds of starting a run, then continuously spawn high-contrast obstacles (e.g. #ff00ff / #ff3b6b barriers) and collectible orbs (#00ff9a) strictly inside the visible playfield (x starting near W + 40 moving left, positioned at y = groundY - height so DPR scaling never pushes them off-screen).
-- Complete Collision & Game Over Loop: Maintain live obstacles/collectibles arrays, fair AABB/circle collision detection against the player, bonus score on collectible pickup, gameOver() trigger on obstacle hit, and full reset of arrays/timers/player/score on restart.
+- Responsive 100vw x 100vh viewport (overflow: hidden, resize listener, devicePixelRatio scaling). Use logical CSS viewport coordinates (W = window.innerWidth, H = window.innerHeight) for all entity positions, bounds, and collision math so DPR scaling never pushes entities off-screen.
+- Working keyboard controls (Arrow keys/WASD/Space/Enter with preventDefault on game keys) AND mouse/touch/pointer controls.
+${genrePhysicsRules}
+- Complete Gameplay Loop: Maintain live entity arrays, fair AABB/circle collision detection, scoring & combo/bonus feedback, clear win or gameOver() trigger, and full reset of arrays/timers/player/score/particles on restart (never stack requestAnimationFrame loops or event listeners).
+- Distinct Procedural Canvas Visuals & Polish:
+  * Draw CUSTOM Canvas 2D entity shapes matching the theme (e.g. steaming chai cups/glasses/saucers/tray, detailed ships/thrusters, stylized characters, glowing beveled bricks — NOT plain generic squares/circles).
+  * Render a subtle layered background gradient/grid/ambient atmosphere fitting the theme.
+  * Add hit/pickup particle bursts, subtle floating score popups, and brief screen shake on damage or game over.
+  * Include procedural Web Audio API sound effects (unlocked safely inside try/catch on first user gesture) with a compact HUD Mute/Unmute button.
 - Exact DOM ID Matching & Null-Safe Helpers: Every document.getElementById('...') (or querySelector) call in <script> MUST match an existing id="..." attribute present in the HTML. ALWAYS guard DOM class/text updates with optional chaining and null checks (e.g. el?.classList?.add(...), el?.classList?.remove(...), if (el) el.textContent = ...) so a missing element can NEVER throw in reset(), startGame(), or gameOver().
 - Score + High Score persisted safely in localStorage wrapped in try/catch.
-- Distinctive Start screen, active HUD, and Game Over overlay with instant Restart button (animate UI only via transform/opacity, never transition: all or layout-thrashing properties; reset every timer, entity, velocity, and score without stacking loops or listeners).
+- Distinctive Start screen, active HUD, and Game Over overlay with instant Restart button (animate UI only via transform/opacity, never transition: all or layout-thrashing properties).
 ${sdkInstruction}`
 
   const builderSettings = resolveGameBuilderSettings(settings)
@@ -906,11 +991,10 @@ Error reported in sandbox (${errorLocation}):
 ${errorMessage}${snippetBlock}
 
 Strict repair rules:
-- Output ONLY ONE markdown code fence starting with \`\`\`html containing the complete fixed <!DOCTYPE html> ... </html> document.
+- Output ONLY ONE markdown code fence starting with \`\`\`html containing the complete fixed <!DOCTYPE html> ... </html> document (you have up to 8192 tokens — do NOT truncate </script></body></html>).
 - Use standard ASCII quotes (' and ") only — NEVER smart/curly quotes or HTML entities inside <script>.
-- Keep all existing gameplay, Canvas visuals, controls, responsive 100vw x 100vh sizing, and localStorage high-score logic working.
-- Preserve Full Gameplay Loop: NEVER simplify, remove, or comment out obstacles, collectibles, the spawner, collision detection, gameOver(), or restart just to silence an error. Keep the complete obstacles/collectibles arrays, spawn timer, movement, rendering, and hit detection active and working.
-- Visible Ground / Lane Line & Early Spawns: Ensure a bright, high-contrast ground line/neon track is drawn at a shared logical groundY (CSS viewport pixels, e.g. H * 0.78), spawn the first visible obstacle within 1.0-1.5 seconds of starting a run, and keep high-contrast obstacles (e.g. #ff00ff / #ff3b6b) and collectible orbs (#00ff9a) rendered strictly inside the visible playfield (y = groundY - height).
+- Keep all existing gameplay, custom procedural Canvas 2D visuals, particles, screen shake, Web Audio API SFX/mute toggle, responsive 100vw x 100vh sizing (logical CSS viewport coordinates W/H), and localStorage high-score logic working.
+- Preserve Original Genre & Full Gameplay Loop: NEVER switch the game's genre (e.g. do NOT turn a top-falling catcher into a side-scrolling runner, or vice versa) and NEVER simplify, remove, or comment out the spawner, obstacles/falling items, collectibles, collision detection, score, gameOver(), or restart just to silence an error. Preserve the exact spawn direction and physics (top-falling y = -30 for catchers; right-spawning x = W + 60 with shared groundY for runners; brick grid + bouncing ball for breakers/pong; vertical or multi-directional waves for shooters/dodgers).
 - Exact DOM ID Matching & Null-Safe Helpers: Verify every document.getElementById('...') call in <script> matches an existing id="..." attribute in the HTML. ALWAYS guard DOM class/text updates with optional chaining and null checks (e.g. el?.classList?.add(...), el?.classList?.remove(...), if (el) el.textContent = ...) so a missing element never crashes reset(), startGame(), or gameOver().
 - Do NOT inject any Ultron buttons, overlays, or branding.${blankCanvasGuidance}
 - ${hasSdk ? `Keep the CrazyGames SDK v3 tag (<script src="${CRAZYGAMES_SDK_URL}"></script>) intact.` : 'Do NOT add any external script tags.'}

@@ -707,6 +707,9 @@ Strict requirements:
 - Smooth 60 FPS requestAnimationFrame loop with clamped delta time (Math.min(dt, 0.05)).
 - Responsive 100vw x 100vh viewport (overflow: hidden, resize listener, devicePixelRatio scaling).
 - Working keyboard controls (Arrow keys/WASD/Space/Enter with preventDefault on game keys) AND mouse/touch controls.
+- Visible Ground / Lane Line: ALWAYS define a shared logical groundY (in CSS viewport pixels, e.g. H * 0.78) and draw a bright, high-contrast ground line or neon track so the player and every obstacle share the exact same Y-reference.
+- Guaranteed Early Obstacles & Collectibles: Spawn the first visible obstacle within 1.0-1.5 seconds of starting a run, then continuously spawn high-contrast obstacles (e.g. #ff00ff / #ff3b6b barriers) and collectible orbs (#00ff9a) strictly inside the visible playfield (x starting near W + 40 moving left, positioned at y = groundY - height so DPR scaling never pushes them off-screen).
+- Complete Collision & Game Over Loop: Maintain live obstacles/collectibles arrays, fair AABB/circle collision detection against the player, bonus score on collectible pickup, gameOver() trigger on obstacle hit, and full reset of arrays/timers/player/score on restart.
 - Score + High Score persisted safely in localStorage wrapped in try/catch.
 - Distinctive Start screen, active HUD, and Game Over overlay with instant Restart button (animate UI only via transform/opacity, never transition: all or layout-thrashing properties; reset every timer, entity, velocity, and score without stacking loops or listeners).
 ${sdkInstruction}`

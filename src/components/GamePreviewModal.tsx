@@ -24,7 +24,7 @@ export const GamePreviewModal: React.FC<GamePreviewModalProps> = ({ game, onClos
       }}
     >
       <div
-        className={`flex flex-col overflow-hidden rounded-2xl border border-cyan-400/40 bg-[#050307] shadow-[0_0_60px_rgba(34,211,238,0.18)] transition-all ${
+        className={`flex flex-col overflow-hidden rounded-2xl border border-cyan-400/40 bg-[#050307] shadow-[0_0_60px_rgba(34,211,238,0.18)] transition-[transform,opacity] duration-200 ease-out ${
           fullscreen ? 'h-[98dvh] w-[98vw]' : 'h-[86dvh] w-full max-w-5xl'
         }`}
       >

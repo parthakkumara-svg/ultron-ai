@@ -211,34 +211,32 @@ const GameBuilderModalInner: React.FC<InnerProps> = ({
             </div>
           </div>
 
-          {/* CrazyGames SDK Toggle */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-black/45 px-3.5 py-2.5">
+          {/* CrazyGames SDK Toggle Checkbox */}
+          <label
+            htmlFor="crazygames-sdk-toggle"
+            className="flex cursor-pointer items-start gap-3 rounded-xl border border-white/10 bg-black/45 px-3.5 py-2.5 transition-[border-color,background-color] duration-150 hover:border-cyan-400/35 hover:bg-white/[0.03]"
+          >
+            <input
+              id="crazygames-sdk-toggle"
+              type="checkbox"
+              checked={includeCrazyGamesSdk}
+              disabled={running}
+              onChange={(e) => setIncludeCrazyGamesSdk(e.target.checked)}
+              className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-cyan-400 disabled:cursor-not-allowed disabled:opacity-50"
+            />
             <div className="min-w-0">
-              <div className="text-xs font-semibold text-white/90">Include CrazyGames SDK v3</div>
-              <p className="mt-0.5 text-[10.5px] text-white/50">
-                Injects <code className="font-mono text-cyan-200/85">crazygames-sdk-v3.js</code> and safe <code className="font-mono text-white/70">gameplayStart</code>, <code className="font-mono text-white/70">gameplayStop</code>, <code className="font-mono text-white/70">requestAd</code> hooks.
+              <div className="text-xs font-semibold text-white/92">Include CrazyGames SDK</div>
+              <p className="mt-0.5 text-[10.5px] leading-snug text-white/52">
+                {includeCrazyGamesSdk ? (
+                  <>
+                    ON: adds <code className="font-mono text-cyan-200/85">crazygames-sdk-v3.js</code> and safe optional hooks (<code className="font-mono text-white/70">gameplayStart?.()</code>, <code className="font-mono text-white/70">gameplayStop?.()</code>, <code className="font-mono text-white/70">requestAd?.()</code>).
+                  </>
+                ) : (
+                  'OFF: generates a completely standalone index.html with zero external SDK scripts.'
+                )}
               </p>
             </div>
-            <button
-              type="button"
-              id="crazygames-sdk-toggle"
-              role="switch"
-              aria-checked={includeCrazyGamesSdk}
-              disabled={running}
-              onClick={() => setIncludeCrazyGamesSdk((prev) => !prev)}
-              className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors ${
-                includeCrazyGamesSdk
-                  ? 'border-cyan-300/70 bg-cyan-500/40'
-                  : 'border-white/20 bg-white/10'
-              } disabled:opacity-50`}
-            >
-              <span
-                className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
-                  includeCrazyGamesSdk ? 'translate-x-6' : 'translate-x-1'
-                }`}
-              />
-            </button>
-          </div>
+          </label>
 
           {/* Launch Button */}
           <div className="flex items-center justify-end gap-2">

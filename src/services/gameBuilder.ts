@@ -151,62 +151,36 @@ function ensureCompleteHtmlDocument(rawHtml: string): string {
 }
 
 /**
- * Guarantees CrazyGames SDK v3 script + safe helper hooks are present when toggle is ON.
- * Never overwrites if the model already injected the script tag.
+ * Guarantees the official CrazyGames SDK v3 script tag is present when toggle is ON.
+ * Never injects any Ultron-branded globals, buttons, or overlays into the game file.
  */
 export function ensureCrazyGamesSdkHooks(htmlCode: string): string {
   if (!htmlCode.trim()) return htmlCode
-  let next = htmlCode
-
-  const hasScript = /sdk\.crazygames\.com\/crazygames-sdk-v3\.js/i.test(next)
-  if (!hasScript) {
-    const sdkTag = `  <script src="${CRAZYGAMES_SDK_URL}"></script>`
-    if (/<\/head>/i.test(next)) {
-      next = next.replace(/<\/head>/i, `${sdkTag}\n</head>`)
-    } else if (/<head[^>]*>/i.test(next)) {
-      next = next.replace(/<head[^>]*>/i, (m) => `${m}\n${sdkTag}`)
-    } else if (/<html[^>]*>/i.test(next)) {
-      next = next.replace(/<html[^>]*>/i, (m) => `${m}\n<head>\n${sdkTag}\n</head>`)
-    } else {
-      next = `${sdkTag}\n${next}`
-    }
+  if (/sdk\.crazygames\.com\/crazygames-sdk-v3\.js/i.test(htmlCode)) {
+    return htmlCode
   }
-
-  const hasHookHelper = /gameplayStart|window\.UltronCG/i.test(next)
-  if (!hasHookHelper) {
-    const hookScript = `  <script>
-    (function () {
-      window.UltronCG = {
-        gameplayStart: function () {
-          try { window.CrazyGames && window.CrazyGames.SDK && window.CrazyGames.SDK.game && window.CrazyGames.SDK.game.gameplayStart(); } catch (e) {}
-        },
-        gameplayStop: function () {
-          try { window.CrazyGames && window.CrazyGames.SDK && window.CrazyGames.SDK.game && window.CrazyGames.SDK.game.gameplayStop(); } catch (e) {}
-        },
-        requestAd: function (type, cb) {
-          try {
-            if (window.CrazyGames && window.CrazyGames.SDK && window.CrazyGames.SDK.ad) {
-              window.CrazyGames.SDK.ad.requestAd(type || 'midgame', {
-                adStarted: function () {},
-                adFinished: function () { if (cb) cb(); },
-                adError: function () { if (cb) cb(); }
-              });
-              return;
-            }
-          } catch (e) {}
-          if (cb) cb();
-        }
-      };
-    })();
-  </script>`
-    if (/<\/body>/i.test(next)) {
-      next = next.replace(/<\/body>/i, `${hookScript}\n</body>`)
-    } else {
-      next = `${next}\n${hookScript}`
-    }
+  const sdkTag = `  <script src="${CRAZYGAMES_SDK_URL}"></script>`
+  if (/<\/head>/i.test(htmlCode)) {
+    return htmlCode.replace(/<\/head>/i, `${sdkTag}\n</head>`)
   }
+  if (/<head[^>]*>/i.test(htmlCode)) {
+    return htmlCode.replace(/<head[^>]*>/i, (m) => `${m}\n${sdkTag}`)
+  }
+  if (/<html[^>]*>/i.test(htmlCode)) {
+    return htmlCode.replace(/<html[^>]*>/i, (m) => `${m}\n<head>\n${sdkTag}\n</head>`)
+  }
+  return `${sdkTag}\n${htmlCode}`
+}
 
-  return next
+/**
+ * Strips any accidental CrazyGames SDK external script tag when the toggle is OFF
+ * so the downloaded index.html remains 100% standalone.
+ */
+export function stripCrazyGamesSdkScript(htmlCode: string): string {
+  return htmlCode.replace(
+    /\s*<script[^>]*src=["']https?:\/\/sdk\.crazygames\.com\/crazygames-sdk-v3\.js["'][^>]*>\s*<\/script>\s*/gi,
+    '\n',
+  )
 }
 
 /**
@@ -386,8 +360,8 @@ ${GAME_CONCEPT_END}`
     status: 'running',
   })
   const sdkInstruction = includeCrazyGamesSdk
-    ? `- INCLUDE CrazyGames SDK v3: add <script src="${CRAZYGAMES_SDK_URL}"></script> in <head> and wrap safe calls to window.CrazyGames?.SDK?.game?.gameplayStart(), gameplayStop(), and window.CrazyGames?.SDK?.ad?.requestAd('midgame', { adFinished, adError }) inside try/catch blocks so the game works both on CrazyGames and offline.`
-    : `- Do NOT include any external SDK script tags — keep 100% zero external network requests.`
+    ? `- INCLUDE CrazyGames SDK v3: add <script src="${CRAZYGAMES_SDK_URL}"></script> in <head> and call safe optional hooks wrapped in try/catch: window.CrazyGames?.SDK?.game?.gameplayStart?.(), window.CrazyGames?.SDK?.game?.gameplayStop?.(), and window.CrazyGames?.SDK?.ad?.requestAd?.('midgame', { adFinished, adError }).`
+    : `- Do NOT include any external SDK script tags — generate a completely standalone index.html with zero external scripts or network requests.`
 
   const builderPrompt = `Execute the approved plan and apply systematic-debugging checks to build the complete, playable single-file HTML5 Canvas game (index.html):
 Title: ${concept.title}
@@ -400,6 +374,7 @@ Visual Theme: ${concept.visualTheme}
 Strict requirements:
 - Output ONLY ONE markdown code fence starting with \`\`\`html containing <!DOCTYPE html> ... </html> (do NOT wrap inside <<BUILDER_SOLUTION>> JSON — raw HTML keeps escaping clean and prevents truncation).
 - Inline CSS + HTML + <canvas> + inline JS only. Keep code tight and polished (~160-280 lines) so it fits cleanly inside 4096 tokens without truncation.
+- Do NOT inject any Ultron buttons, overlays, or branding into the generated index.html.
 - ZERO broken external image/font/audio URLs (use procedural Canvas 2D shapes, gradients, glowing particles).
 - Smooth 60 FPS requestAnimationFrame loop with clamped delta time (Math.min(dt, 0.05)).
 - Responsive 100vw x 100vh viewport (overflow: hidden, resize listener, devicePixelRatio scaling).
@@ -424,9 +399,9 @@ ${sdkInstruction}`
       `02 BUILDER (${builderRes.modelUsed}) did not return a playable HTML5 document. Try again or check your model config.`,
     )
   }
-  if (includeCrazyGamesSdk) {
-    htmlCode = ensureCrazyGamesSdkHooks(htmlCode)
-  }
+  htmlCode = includeCrazyGamesSdk
+    ? ensureCrazyGamesSdkHooks(htmlCode)
+    : stripCrazyGamesSdkScript(htmlCode)
   onProgress?.({
     stepIndex: 1,
     role: 'BUILDER',

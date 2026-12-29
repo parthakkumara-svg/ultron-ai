@@ -329,6 +329,38 @@ async function callAnthropicVault(
   }
 }
 
+const CUSTOM_REASONING_TIMEOUT_MS = 45_000
+
+function isNemotronUltraModel(model: string): boolean {
+  return /nemotron-3-ultra/i.test(model)
+}
+
+function isReasoningModel(model: string): boolean {
+  return /nemotron|deepseek[-_/]r1|\b(?:o1|o3)(?:[-/]|$)|qwq|reason/i.test(model)
+}
+
+function resolveVaultTimeoutMs(entry: ApiKeyVaultEntry, model: string, role: AgentRole): number {
+  if (entry.provider === 'custom' || isReasoningModel(model)) {
+    return CUSTOM_REASONING_TIMEOUT_MS
+  }
+  return role === 'CREATOR' ? 14_000 : 11_000
+}
+
+function shouldDisableNemotronThinking(role: AgentRole, userPrompt: string): boolean {
+  const shortRole =
+    role === 'GENERAL' ||
+    role === 'OPERATOR' ||
+    role === 'MEMORY' ||
+    role === 'GUARDIAN' ||
+    role === 'CREATOR'
+  if (shortRole) return true
+  const trimmed = userPrompt.trim()
+  if (/\b(?:think\s+deeply|step[\s-]+by[\s-]+step|deep\s+reasoning|full\s+reasoning)\b/i.test(trimmed)) {
+    return false
+  }
+  return trimmed.length <= 200
+}
+
 function shouldUseProxyForOpenAIEntry(entry: ApiKeyVaultEntry, endpoint: string): boolean {
   if (!/^https:\/\//i.test(endpoint)) return false
   if (entry.provider === 'custom') return true
@@ -355,11 +387,26 @@ async function callOpenAICompatibleVault(
     })
   }
 
-  const payload = {
+  const maxTokens = buildMaxTokens(role)
+  const payload: Record<string, unknown> = {
     model,
     messages: buildChatMessages(systemInstruction, history, userPrompt),
     temperature: buildRoleTemperature(role),
-    max_tokens: buildMaxTokens(role),
+    max_tokens: maxTokens,
+  }
+
+  // Avoid excessive default "high" thinking latency on Nemotron 3 Ultra for short prompts
+  if (
+    isNemotronUltraModel(model) &&
+    !('extra_body' in payload) &&
+    !('chat_template_kwargs' in payload)
+  ) {
+    if (shouldDisableNemotronThinking(role, userPrompt)) {
+      payload.chat_template_kwargs = { enable_thinking: false }
+    }
+    if (role !== 'CREATOR') {
+      payload.max_tokens = Math.min(maxTokens, 2048)
+    }
   }
 
   const useProxy = shouldUseProxyForOpenAIEntry(entry, endpoint)
@@ -469,7 +516,7 @@ export async function callVaultProvider(
     })
   }
 
-  const timeoutMs = role === 'CREATOR' ? 14000 : 11000
+  const timeoutMs = resolveVaultTimeoutMs(entry, model, role)
 
   if (entry.provider === 'gemini') {
     return callGeminiVault(entry, model, userPrompt, history, systemInstruction, role, timeoutMs, signal)

@@ -10,8 +10,10 @@ interface ProxyRequestBody {
   payload?: unknown
 }
 
+export const maxDuration = 60
+
 const MAX_BODY_BYTES = 2 * 1024 * 1024 // 2 MiB
-const UPSTREAM_TIMEOUT_MS = 25_000
+const UPSTREAM_TIMEOUT_MS = 50_000
 
 function setCorsHeaders(res: ServerResponse): void {
   res.setHeader('Access-Control-Allow-Origin', '*')
@@ -110,6 +112,35 @@ async function parseRequestBody(req: ApiRequest): Promise<ProxyRequestBody | nul
   return parsed as ProxyRequestBody
 }
 
+function getLastUserPromptLength(messages: unknown): number {
+  if (!Array.isArray(messages)) return 0
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i] as { role?: unknown; content?: unknown } | null
+    if (msg && msg.role === 'user' && typeof msg.content === 'string') {
+      return msg.content.trim().length
+    }
+  }
+  return 0
+}
+
+function prepareUpstreamPayload(rawPayload: Record<string, unknown>): Record<string, unknown> {
+  const model = typeof rawPayload.model === 'string' ? rawPayload.model : ''
+  if (!/nemotron-3-ultra/i.test(model)) {
+    return rawPayload
+  }
+  const next: Record<string, unknown> = { ...rawPayload }
+  if (!('extra_body' in next) && !('chat_template_kwargs' in next)) {
+    const lastUserLen = getLastUserPromptLength(next.messages)
+    if (lastUserLen <= 200) {
+      next.chat_template_kwargs = { enable_thinking: false }
+    }
+  }
+  if (typeof next.max_tokens !== 'number' || !Number.isFinite(next.max_tokens) || next.max_tokens <= 0) {
+    next.max_tokens = 2048
+  }
+  return next
+}
+
 export default async function handler(req: ApiRequest, res: ServerResponse): Promise<void> {
   setCorsHeaders(res)
 
@@ -162,6 +193,8 @@ export default async function handler(req: ApiRequest, res: ServerResponse): Pro
     return
   }
 
+  const upstreamPayload = prepareUpstreamPayload(body.payload as Record<string, unknown>)
+
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS)
 
@@ -172,7 +205,7 @@ export default async function handler(req: ApiRequest, res: ServerResponse): Pro
         Authorization: `Bearer ${apiKey}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify(body.payload),
+      body: JSON.stringify(upstreamPayload),
       signal: controller.signal,
     })
 

@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "read_file(~/parthakkumara-svg/ultron-ai/.agents/gsd-core/*)",
+      "read_file(~/parthakkumara-svg/ultron-ai/.agents/agents/gsd-*)",
+      "read_file(~/parthakkumara-svg/ultron-ai/.agents/skills/gsd-*)",
+      "command(node ~/parthakkumara-svg/ultron-ai/.agents/hooks/*)"
+    ]
+  }
+}

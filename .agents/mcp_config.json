@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "gsd": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "-p",
+        "@opengsd/gsd-core@1.26.0",
+        "gsd-mcp-server"
+      ]
+    }
+  }
+}

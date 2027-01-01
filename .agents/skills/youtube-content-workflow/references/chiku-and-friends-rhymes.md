@@ -25,7 +25,7 @@
 
 ## Format & Audio Targets
 - **Main video length:** `2:00–2:30` (`16:9`, `1920×1080`, `30 fps`)
-- **Shorts cutdown length:** `0:30–0:60` (`9:16`, `1080×1920`, `30 fps`, loopable back to opening hook)
+- **Shorts cutdown length:** `0:30–1:00` (`9:16`, `1080×1920`, `30 fps`, loopable back to opening hook)
 - **Tempo / pacing:** `~100 BPM` bouncy nursery groove settling to `~86 BPM` for lullaby bridges/outros
 - **Loudness target:** `-14.0 ± 0.5 LUFS`, `<= -1.0 dBTP` (48 kHz stereo)
 - **Preferred BGM ducking:** Two-pass linear `loudnorm` (`ffmpeg-lufs-voiceover-mastering`) + `-stream_loop -1` bed (`0.6s` fade-in, `2.0s` fade-out, `sidechaincompress` — audition `ratio=3–4` for sung melodies vs. `ratio=6` for spoken intros)

@@ -52,10 +52,7 @@ const TOOL_NAME_TO_CLAUDE = Object.freeze({
 const ARG_TO_CLAUDE = Object.freeze({
   CommandLine: 'command',
   Path: 'file_path',
-  AbsolutePath: 'file_path',
-  TargetFile: 'file_path',
   Content: 'content',
-  CodeContent: 'content',
 });
 
 function isPlainObject(value) {
@@ -70,11 +67,22 @@ const EDIT_ARG_TO_CLAUDE = Object.freeze({
   Replacement: 'new_string',
 });
 
-// replace_file_content {TargetFile, TargetContent, ReplacementContent} -> Claude Edit shape.
-// Scoped to replace_file_content so unrelated tools keep their own keys.
-const REPLACE_FILE_ARG_TO_CLAUDE = Object.freeze({
-  TargetContent: 'old_string',
-  ReplacementContent: 'new_string',
+// Tool-scoped mappings for Antigravity harness aliases so unrelated tools keep their own keys
+// and alias-specific keys take precedence over generic Path/Content regardless of key order.
+const SCOPED_ARG_TO_CLAUDE = Object.freeze({
+  edit_file: EDIT_ARG_TO_CLAUDE,
+  view_file: Object.freeze({
+    AbsolutePath: 'file_path',
+  }),
+  write_to_file: Object.freeze({
+    TargetFile: 'file_path',
+    CodeContent: 'content',
+  }),
+  replace_file_content: Object.freeze({
+    TargetFile: 'file_path',
+    TargetContent: 'old_string',
+    ReplacementContent: 'new_string',
+  }),
 });
 
 // invoke_subagent {Subagents:[{Prompt, Role, TypeName, Workspace}]} -> the Claude Agent shape
@@ -89,12 +97,18 @@ function mapToolInput(toolName, args, subagent) {
   // A null-prototype object keeps a host-supplied `__proto__` key an ordinary own key.
   const out = Object.create(null);
   if (!isPlainObject(args)) return out;
+  const scoped = Object.prototype.hasOwnProperty.call(SCOPED_ARG_TO_CLAUDE, toolName)
+    ? SCOPED_ARG_TO_CLAUDE[toolName]
+    : null;
   for (const key of Object.keys(args)) {
-    let mapped = key;
-    if (Object.prototype.hasOwnProperty.call(ARG_TO_CLAUDE, key)) mapped = ARG_TO_CLAUDE[key];
-    else if (toolName === 'edit_file' && Object.prototype.hasOwnProperty.call(EDIT_ARG_TO_CLAUDE, key)) mapped = EDIT_ARG_TO_CLAUDE[key];
-    else if (toolName === 'replace_file_content' && Object.prototype.hasOwnProperty.call(REPLACE_FILE_ARG_TO_CLAUDE, key)) mapped = REPLACE_FILE_ARG_TO_CLAUDE[key];
+    if (scoped && Object.prototype.hasOwnProperty.call(scoped, key)) continue;
+    const mapped = Object.prototype.hasOwnProperty.call(ARG_TO_CLAUDE, key) ? ARG_TO_CLAUDE[key] : key;
     out[mapped] = args[key];
+  }
+  if (scoped) {
+    for (const key of Object.keys(args)) {
+      if (Object.prototype.hasOwnProperty.call(scoped, key)) out[scoped[key]] = args[key];
+    }
   }
   if (toolName === 'invoke_subagent' && Array.isArray(args.Subagents) && isPlainObject(args.Subagents[subagent])) {
     const spec = args.Subagents[subagent];

@@ -19,7 +19,7 @@ Copy this file to `references/<channel-slug>.md` when starting a new channel wit
 
 ## Format & Audio Targets
 - **Main video length:** `<e.g., 2:00–2:30 @ 16:9, 1920x1080, 30 fps>`
-- **Shorts cutdown length:** `<e.g., 0:30–0:60 @ 9:16, 1080x1920, 30 fps>`
+- **Shorts cutdown length:** `<e.g., 0:30–1:00 @ 9:16, 1080x1920, 30 fps>`
 - **Tempo / pacing:** `<e.g., ~100 BPM bouncy verses -> ~86 BPM outro, or ~2.3 wps VO>`
 - **Loudness target:** `-14.0 ± 0.5 LUFS`, `<= -1.0 dBTP` (48 kHz stereo)
 - **Preferred BGM ducking:** `<e.g., ratio=6 spoken VO / ratio=3–4 melodic bed, -18 dB bed, 0.6s fade-in, 2.0s fade-out>`
